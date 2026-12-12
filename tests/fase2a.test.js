@@ -256,3 +256,34 @@ test('2A.6 endpoint de sincronizaÃ§Ã£o valida operaÃ§Ãµes sem derrubar o lote', 
   assert.equal(result.results[0].code, 'INVALID_DATE');
   assert.equal(result.results[1].status, 'accepted');
 });
+
+test('2A.7 offline.js é servido como JavaScript e assets ausentes dão 404 real', async (t) => {
+  const { base } = await startServer(t);
+
+  const offlineResponse = await fetch(`${base}/offline.js`);
+  assert.equal(offlineResponse.status, 200, 'offline.js precisa ser público');
+  assert.match(offlineResponse.headers.get('content-type') || '', /javascript/i);
+  assert.match(await offlineResponse.text(), /AGXOffline/);
+
+  const missingJs = await fetch(`${base}/arquivo-que-nao-existe.js`);
+  assert.equal(missingJs.status, 404);
+  assert.doesNotMatch(missingJs.headers.get('content-type') || '', /html/i, '404 de .js não pode devolver HTML');
+  assert.match(missingJs.headers.get('content-type') || '', /text\/plain/i);
+
+  const missingCss = await fetch(`${base}/arquivo-que-nao-existe.css`);
+  assert.equal(missingCss.status, 404);
+  assert.doesNotMatch(missingCss.headers.get('content-type') || '', /html/i);
+
+  // Todo script referenciado pelo index precisa existir e ter MIME de JavaScript.
+  const indexResponse = await fetch(`${base}/`);
+  assert.equal(indexResponse.status, 200);
+  const html = await indexResponse.text();
+  const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(scripts.includes('offline.js'), 'index.html deve carregar offline.js');
+  for (const script of scripts) {
+    const response = await fetch(`${base}/${script}`);
+    assert.equal(response.status, 200, `script ausente: ${script}`);
+    assert.match(response.headers.get('content-type') || '', /javascript/i, `MIME inválido: ${script}`);
+    await response.arrayBuffer();
+  }
+});

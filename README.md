@@ -36,7 +36,7 @@ Aplicação cliente-servidor com visual dark glassmorphism, rodando em Docker na
 A versão do aplicativo e a versão do esquema ficam somente em **`version.json`**:
 
 ```json
-{ "app": "1.3.0", "schema": 3 }
+{ "app": "1.3.1", "schema": 3 }
 ```
 
 - O servidor lê esse arquivo no boot e injeta a versão em `index.html` e `sw.js`.

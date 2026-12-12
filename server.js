@@ -21,6 +21,7 @@ const { startDailyBackupScheduler } = require('./lib/scheduler');
 const PUBLIC_FILES = [
   'app.js',
   'api.js',
+  'offline.js',
   'export.js',
   'db.js',
   'glass.css',
@@ -323,9 +324,16 @@ async function createServer(options = {}) {
   app.use('/uploads', express.static(uploadsDir));
 
   // Somente arquivos do frontend são públicos (não expõe server.js, lib/, tests/).
+  const PUBLIC_FILE_TYPES = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8'
+  };
   for (const file of PUBLIC_FILES) {
     app.get(`/${file}`, (req, res) => {
       res.set('Cache-Control', 'no-cache');
+      const extension = path.extname(file).toLowerCase();
+      if (PUBLIC_FILE_TYPES[extension]) res.set('Content-Type', PUBLIC_FILE_TYPES[extension]);
       res.sendFile(path.join(__dirname, file));
     });
   }
@@ -830,6 +838,11 @@ async function createServer(options = {}) {
     store.save();
     res.json({ ok: true });
   }));
+
+  // Arquivo estático ausente nunca pode receber o HTML do SPA (evita erro de MIME).
+  app.get(/\.(?:js|css|map|json|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot)$/i, (_req, res) => {
+    res.status(404).type('text/plain; charset=utf-8').send('Arquivo não encontrado.');
+  });
 
   // Qualquer rota sem extensão (e que não seja API nem uploads) entrega o index.html (SPA)
   app.get(/^\/(?!api\/|uploads\/)[^.]*$/, (_req, res) => {
