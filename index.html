@@ -254,6 +254,7 @@
               <option value="">Todas as obras</option>
             </select>
           </label>
+          <button class="ghost-button duplicate-day-button" id="duplicate-day" type="button">Duplicar dia</button>
         </div>
 
         <div id="schedule-container" class="schedule-container" aria-live="polite"></div>
@@ -577,9 +578,23 @@
           </datalist>
         </label>
         <label class="field span-2">
-          <span>Observação rápida do serviço</span>
+          <div class="field-label-row">
+            <span>Observação rápida do serviço</span>
+            <button class="dictate-button" id="entry-dictate" type="button" aria-pressed="false" title="Ditar observação" hidden>
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              Ditar
+            </button>
+          </div>
           <textarea id="entry-notes" maxlength="600" rows="3" placeholder="Ex.: troca do quadro de distribuição e testes de circuito"></textarea>
+          <div class="notes-suggestions" id="entry-notes-suggestions" aria-label="Sugestões de descrição"></div>
         </label>
+        <div class="field span-2 template-field">
+          <div class="field-label-row">
+            <span>Modelos de serviço</span>
+            <button class="ghost-button small" id="save-template" type="button">Salvar modelo</button>
+          </div>
+          <div class="template-list" id="entry-templates"></div>
+        </div>
         <div class="field span-2">
           <span>Fotos <small>(opcional)</small></span>
           <label class="upload-zone" for="entry-photos" id="upload-zone">
@@ -600,6 +615,34 @@
         <span class="footer-spacer"></span>
         <button class="ghost-button" type="button" data-close-dialog>Cancelar</button>
         <button class="primary-button" type="submit" id="entry-submit">Salvar entrada</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="app-dialog" id="duplicate-dialog">
+    <form method="dialog" id="duplicate-form">
+      <div class="dialog-header">
+        <div><p class="eyebrow">Cópia de escala</p><h2>Duplicar dia</h2></div>
+        <button class="icon-button compact" type="button" data-close-dialog aria-label="Fechar">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="dialog-body form-grid">
+        <label class="field">
+          <span>Dia de origem</span>
+          <input type="date" id="duplicate-origin" required>
+        </label>
+        <label class="field">
+          <span>Dia de destino</span>
+          <input type="date" id="duplicate-destination" required>
+        </label>
+        <div class="duplicate-preview span-2" id="duplicate-preview"></div>
+        <div class="duplicate-warning span-2" id="duplicate-warning" hidden></div>
+        <p class="duplicate-hint span-2">As cópias entram como novos lançamentos na fila offline, com identificação própria. Fotos não são duplicadas.</p>
+      </div>
+      <div class="dialog-footer">
+        <button class="ghost-button" type="button" data-close-dialog>Cancelar</button>
+        <button class="primary-button" type="submit" id="duplicate-confirm" disabled>Duplicar dia</button>
       </div>
     </form>
   </dialog>

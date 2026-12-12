@@ -16,13 +16,16 @@ Aplica√ß√£o cliente-servidor com visual dark glassmorphism, rodando em Docker na
 | `lib/logger.js` | Log com data/hora |
 | `version.json` | **Fonte √∫nica** da vers√£o do app (`app`) e do esquema (`schema`) |
 | `tests/fase1.test.js` | Testes automatizados da Fase 1 |
+| `tests/fase2a.test.js` | Testes da fila offline, idempot√™ncia, conflito e exclus√£o |
+| `tests/fase2b.test.js` | Testes de modelos de servi√ßo |
 | `Dockerfile` | Imagem Docker do AGX |
 | `docker-compose.yml` | Orquestra√ß√£o (porta 8088, volumes de dados e backups, healthcheck) |
 | `package.json` | Depend√™ncias e scripts |
 | `index.html` | Interface principal (PWA) |
 | `glass.css` | Estilos dark glassmorphism |
-| `api.js` | Camada HTTP (substitui IndexedDB local) |
-| `app.js` | L√≥gica da aplica√ß√£o, status do servidor e tela de sa√∫de |
+| `api.js` | Camada HTTP e sincroniza√ß√£o em lote |
+| `offline.js` | Fila IndexedDB, fotos offline e c√≥pia local |
+| `app.js` | L√≥gica da aplica√ß√£o, status, fila, modelos e ditado |
 | `export.js` | Exporta√ß√£o PDF/Excel (local ‚Üí CDN fallback) |
 | `db.js` | Mantido para compatibilidade |
 | `manifest.json`, `sw.js`, `icons/*.svg` | PWA |
@@ -33,7 +36,7 @@ Aplica√ß√£o cliente-servidor com visual dark glassmorphism, rodando em Docker na
 A vers√£o do aplicativo e a vers√£o do esquema ficam somente em **`version.json`**:
 
 ```json
-{ "app": "1.1.0", "schema": 1 }
+{ "app": "1.3.0", "schema": 3 }
 ```
 
 - O servidor l√™ esse arquivo no boot e injeta a vers√£o em `index.html` e `sw.js`.
@@ -208,10 +211,28 @@ Se precisar voltar o volume inteiro, extraia o `~/agx-copias/agx-data-*.tar.gz` 
 npm test
 ```
 
-Cobrem: migra√ß√£o √∫nica/segunda inicializa√ß√£o; banco mais novo que o c√≥digo; pacote de backup com manifesto/hash/totais e fotos; restaura√ß√£o v√°lida; pacote adulterado recusado sem alterar dados; backups pr√©-migra√ß√£o/pr√©-restaura√ß√£o; reten√ß√£o; `/api/health` com vers√µes.
+Cobrem: migra√ß√£o √∫nica/segunda inicializa√ß√£o; banco mais novo que o c√≥digo; pacote de backup com manifesto/hash/totais e fotos; restaura√ß√£o v√°lida; pacote adulterado recusado sem alterar dados; backups pr√©-migra√ß√£o/pr√©-restaura√ß√£o; reten√ß√£o; `/api/health` com vers√µes; migra√ß√£o das colunas offline preservando lan√ßamentos antigos; cria√ß√£o idempotente por `client_id` e `op_id`; reenvio sem duplicar; conflito de revis√£o sem sobrescrever; exclus√£o em l√°pide que n√£o ressuscita; foto offline idempotente; valida√ß√£o de lote; modelos de servi√ßo persistentes.
 
 Os testes usam diret√≥rios tempor√°rios (`DATA_DIR`/`BACKUP_DIR` pr√≥prios) e **nunca** tocam no banco real.
 
 ## 11. Exporta√ß√£o offline
 
 As bibliotecas `jsPDF`, `jspdf-autotable` e `xlsx` s√£o carregadas primeiro da pasta `vendor/` e, se ausentes, fazem fallback para CDN. Sem internet e sem arquivos em `vendor/`, a exporta√ß√£o exibe um aviso claro em vez de falhar silenciosamente.
+
+## 12. Trabalho offline (Fase 2A)
+
+- LanÁamentos criados, editados ou excluÌdos sem conex„o v„o para uma fila no **IndexedDB** (n„o `localStorage`), com tipo, dados, data, tentativas e ˙ltimo erro.
+- Cada lanÁamento tem um `client_id` UUID prÛprio. O servidor usa esse identificador e o `op_id` do lote para responder `accepted`, `duplicated`, `conflict` ou `error` sem duplicar dados.
+- A sincronizaÁ„o acontece ao reconectar, ao salvar e pelo bot„o **Dados ? Fila offline ? Sincronizar agora**. Uma operaÁ„o sÛ sai da fila depois da confirmaÁ„o do servidor.
+- Se o servidor j· mudou o mesmo lanÁamento, a fila mostra **Conflito** com a escolha **Usar aparelho** ou **Usar servidor**. Nada È sobrescrito em silÍncio.
+- Exclus„o offline grava uma l·pide (`deleted_at`) no servidor; uma sincronizaÁ„o atrasada n„o recria o lanÁamento.
+- Fotos ficam no IndexedDB com um identificador prÛprio (`client_photo_id`), limite de **5 MB por foto** e envio uma ˙nica vez ao lanÁamento correto. Falta de espaÁo gera aviso claro.
+- O topo mostra **Sincronizado / Offline / Pendente / Conflito**. A tela **Dados** tem o bloco **Fila offline** com reenvio, descarte, resoluÁ„o de conflito e **Exportar pendÍncias** (JSON com operaÁıes e fotos em base64).
+- O app mantÈm uma cÛpia local de obras, lanÁamentos recentes, modelos e contagem de fotos para abrir e trabalhar sem rede.
+
+## 13. Duplicar dia, modelos, sugestıes e ditado (Fase 2B)
+
+- **Duplicar dia**: escolha a data de origem e o destino. O di·logo mostra a quantidade, avisa se j· existem lanÁamentos iguais no destino e cria novos registros com novos `client_id`, passando pela fila offline. Fotos n„o s„o duplicadas.
+- **Modelos de serviÁo**: no formul·rio de entrada, use **Salvar modelo**; o modelo fica no aparelho e È enviado ao servidor. Toque em um modelo para aplicar obra, turno e descriÁ„o. Sem conex„o, ele fica marcado e È enviado ao reconectar.
+- **Sugestıes**: abaixo da observaÁ„o aparecem descriÁıes recentes e textos de modelos. Um toque acrescenta a sugest„o ao texto atual, sem apagar o que j· foi escrito.
+- **Ditado por voz**: o bot„o **Ditar** usa o reconhecimento do navegador em `pt-BR`. Se o navegador n„o oferecer suporte, o bot„o fica oculto. O texto reconhecido È **acrescentado** ‡ observaÁ„o e nunca substitui o conte˙do existente.

@@ -108,6 +108,19 @@
     };
   }
 
+  function fromApiTemplate(row) {
+    return {
+      id: row.id,
+      clientId: row.client_id || null,
+      name: row.name || "",
+      projectId: row.project_id || "",
+      shift: row.shift || "",
+      notes: row.notes || "",
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
   const AGXAPI = {
     BASE_URL,
 
@@ -206,6 +219,34 @@
     },
     async deletePhotoByIds(entryId, photoId) {
       await request(`/api/entries/${entryId}/photos/${photoId}`, { method: "DELETE" });
+    },
+
+    // ---------- Modelos de serviço (Fase 2B) ----------
+    async listTemplates() {
+      const rows = await request("/api/templates");
+      return rows.map(fromApiTemplate);
+    },
+    async saveTemplate(template) {
+      const payload = {
+        client_id: template.clientId || undefined,
+        name: template.name || "",
+        project_id: template.projectId || "",
+        shift: template.shift || "",
+        notes: template.notes || ""
+      };
+      if (template.id && !String(template.id).startsWith("local-")) {
+        return fromApiTemplate(await request(`/api/templates/${template.id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload)
+        }));
+      }
+      return fromApiTemplate(await request("/api/templates", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      }));
+    },
+    async deleteTemplate(id) {
+      await request(`/api/templates/${encodeURIComponent(id)}`, { method: "DELETE" });
     },
 
     // ---------- Contagem ----------

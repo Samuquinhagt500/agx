@@ -427,6 +427,83 @@ async function createServer(options = {}) {
     res.json({ server_time: new Date().toISOString(), results });
   }));
 
+  // ---------- Modelos de serviço (Fase 2B) ----------
+  function readTemplatePayload(body, existing) {
+    const source = body && typeof body === 'object' ? body : {};
+    const projectId = source.project_id !== undefined
+      ? String(source.project_id || '')
+      : existing
+        ? String(existing.project_id || '')
+        : '';
+    if (projectId && !store.get('SELECT id FROM projects WHERE id = ?', [projectId])) {
+      return { error: 'Obra inválida para este modelo.' };
+    }
+    const shift = cleanText(source.shift !== undefined ? source.shift : (existing ? existing.shift : ''), 60);
+    const notes = cleanText(source.notes !== undefined ? source.notes : (existing ? existing.notes : ''), 600);
+    const name = cleanText(source.name !== undefined ? source.name : (existing ? existing.name : ''), 80);
+    if (!name && !shift && !notes) {
+      return { error: 'Informe ao menos turno ou descrição no modelo.' };
+    }
+    return {
+      name: name || notes.slice(0, 40) || shift.slice(0, 40),
+      projectId: projectId || null,
+      shift,
+      notes
+    };
+  }
+
+  app.get('/api/templates', asyncHandler(async (_req, res) => {
+    const rows = store.all('SELECT * FROM service_templates ORDER BY created_at ASC');
+    res.json(rows);
+  }));
+
+  app.post('/api/templates', asyncHandler(async (req, res) => {
+    const clientId = req.body && req.body.client_id ? cleanText(req.body.client_id, 100) : null;
+    if (clientId && !CLIENT_ID_RE.test(clientId)) {
+      return res.status(400).json({ error: 'client_id inválido.' });
+    }
+    if (clientId) {
+      const existing = store.get('SELECT * FROM service_templates WHERE client_id = ?', [clientId]);
+      if (existing) return res.status(200).json(existing);
+    }
+
+    const data = readTemplatePayload(req.body, null);
+    if (data.error) return res.status(400).json({ error: data.error });
+
+    const id = newServerId('tpl');
+    const now = new Date().toISOString();
+    store.run(
+      `INSERT INTO service_templates (id, client_id, name, project_id, shift, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, clientId, data.name, data.projectId, data.shift, data.notes, now, now]
+    );
+    store.save();
+    res.status(201).json(store.get('SELECT * FROM service_templates WHERE id = ?', [id]));
+  }));
+
+  app.put('/api/templates/:id', asyncHandler(async (req, res) => {
+    const existing = store.get('SELECT * FROM service_templates WHERE id = ?', [req.params.id]);
+    if (!existing) return res.status(404).json({ error: 'Modelo não encontrado.' });
+    const data = readTemplatePayload(req.body, existing);
+    if (data.error) return res.status(400).json({ error: data.error });
+    const now = new Date().toISOString();
+    store.run(
+      `UPDATE service_templates SET name = ?, project_id = ?, shift = ?, notes = ?, updated_at = ?
+       WHERE id = ?`,
+      [data.name, data.projectId, data.shift, data.notes, now, existing.id]
+    );
+    store.save();
+    res.json(store.get('SELECT * FROM service_templates WHERE id = ?', [existing.id]));
+  }));
+
+  app.delete('/api/templates/:id', asyncHandler(async (req, res) => {
+    const existing = store.get('SELECT * FROM service_templates WHERE id = ?', [req.params.id]);
+    if (!existing) return res.status(404).json({ error: 'Modelo não encontrado.' });
+    store.run('DELETE FROM service_templates WHERE id = ?', [existing.id]);
+    store.save();
+    res.json({ ok: true });
+  }));
+
   // ---------- Backups ----------
   app.get('/api/backups', (_req, res) => {
     const status = backupService.getStatus();

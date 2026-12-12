@@ -4156,3 +4156,175 @@ svg {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ---------- Fase 2B: duplicar dia, modelos, sugestões e ditado ---------- */
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.field-label-row > span {
+  color: var(--muted-strong);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.dictate-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-strong);
+  background: var(--surface);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dictate-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.dictate-button.active {
+  border-color: rgba(255, 95, 114, 0.45);
+  color: var(--danger);
+  background: rgba(255, 95, 114, 0.12);
+  animation: dictate-pulse 1.4s ease-in-out infinite;
+}
+
+.dictate-button[hidden] {
+  display: none;
+}
+
+@keyframes dictate-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 95, 114, 0.25); }
+  50% { box-shadow: 0 0 0 6px rgba(255, 95, 114, 0); }
+}
+
+.notes-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.suggestion-chip {
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-strong);
+  background: var(--surface);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suggestion-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.template-field {
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.template-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.template-chip {
+  display: inline-flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.template-chip.pending {
+  border-color: rgba(255, 182, 72, 0.4);
+}
+
+.template-chip > button {
+  border: 0;
+  color: var(--muted-strong);
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.template-chip > button:first-child {
+  max-width: 220px;
+  padding: 6px 4px 6px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.template-chip > button:first-child:hover {
+  color: var(--text);
+}
+
+.template-chip .template-remove {
+  padding: 0 10px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.template-chip .template-remove:hover {
+  color: var(--danger);
+}
+
+.template-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.duplicate-day-button {
+  white-space: nowrap;
+}
+
+.duplicate-preview {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--muted-strong);
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.duplicate-warning {
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 182, 72, 0.4);
+  border-radius: var(--radius-sm);
+  color: var(--amber);
+  background: rgba(255, 182, 72, 0.08);
+  font-size: 12px;
+}
+
+.duplicate-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}

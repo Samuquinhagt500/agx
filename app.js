@@ -11,6 +11,7 @@
     projects: [],
     serverEntries: [],
     entries: [],
+    templates: [],
     queue: [],
     syncing: false,
     lastSyncAt: null,
@@ -23,6 +24,8 @@
     removedPhotoIds: new Set(),
     removedLocalPhotoIds: new Set(),
     pendingImageUrls: new Set(),
+    recognition: null,
+    dictationActive: false,
     serverOnline: null,
     serverStatusTimer: null,
     pdfExporting: false,
@@ -481,6 +484,9 @@
         state.lastAutoSyncAt = Date.now();
         syncPending({ auto: true });
       }
+      if (state.templates.some((template) => template.pendingSync)) {
+        flushPendingTemplates();
+      }
     } catch (_) {
       setServerStatus(false, "Sem conexão");
     }
@@ -558,6 +564,7 @@
       }
       startServerStatusPolling();
       await loadData();
+      flushPendingTemplates();
       if (navigator.onLine) syncPending({ auto: true });
       // Não bloqueia a inicialização da UI se o servidor estiver lento.
       carregarFuncionario();
@@ -845,6 +852,42 @@
       if (id) deleteEntry(id);
     });
 
+    // Fase 2B: duplicar dia, modelos, sugestões e ditado
+    const duplicateButton = $("#duplicate-day");
+    if (duplicateButton) duplicateButton.addEventListener("click", openDuplicateDay);
+    const duplicateForm = $("#duplicate-form");
+    if (duplicateForm) {
+      duplicateForm.addEventListener("submit", confirmDuplicateDay);
+      $("#duplicate-origin").addEventListener("change", updateDuplicatePreview);
+      $("#duplicate-destination").addEventListener("change", updateDuplicatePreview);
+    }
+    const templatesContainer = $("#entry-templates");
+    if (templatesContainer) {
+      templatesContainer.addEventListener("click", (event) => {
+        const applyButton = event.target.closest("[data-apply-template]");
+        if (applyButton) {
+          applyTemplate(applyButton.dataset.applyTemplate);
+          return;
+        }
+        const deleteButton = event.target.closest("[data-delete-template]");
+        if (deleteButton) deleteTemplateByKey(deleteButton.dataset.deleteTemplate);
+      });
+    }
+    const saveTemplateButton = $("#save-template");
+    if (saveTemplateButton) saveTemplateButton.addEventListener("click", saveTemplateFromForm);
+    const suggestions = $("#entry-notes-suggestions");
+    if (suggestions) {
+      suggestions.addEventListener("click", (event) => {
+        const chip = event.target.closest("[data-notes-suggestion]");
+        if (chip) applyNotesSuggestion(chip.dataset.notesSuggestion);
+      });
+    }
+    const notesInput = $("#entry-notes");
+    if (notesInput) notesInput.addEventListener("input", renderNotesSuggestions);
+    const entryProjectSelect = $("#entry-project");
+    if (entryProjectSelect) entryProjectSelect.addEventListener("change", renderNotesSuggestions);
+    setupDictation();
+
     $("#project-color").addEventListener("input", (event) => {
       $("#project-color-value").textContent = event.target.value.toUpperCase();
       updatePaletteSelection(event.target.value);
@@ -855,6 +898,7 @@
     });
 
     $("#entry-dialog").addEventListener("close", () => {
+      stopDictation();
       revokeEntryPhotoUrls();
       state.entryPhotos = [];
       state.removedPhotoIds.clear();
@@ -969,19 +1013,23 @@
     let projects;
     let entries;
     let photoMeta;
+    let templates;
+    const cachedTemplates = offline ? await offline.getCache("templates", []) : [];
 
     try {
       if (state.serverOnline === false) {
         throw new Error("Servidor offline. Não foi possível carregar os dados.");
       }
-      [projects, entries, photoMeta] = await Promise.all([
+      [projects, entries, photoMeta, templates] = await Promise.all([
         api.listProjects(),
         api.listEntries(),
-        api.listPhotoMeta ? api.listPhotoMeta() : Promise.resolve([])
+        api.listPhotoMeta ? api.listPhotoMeta() : Promise.resolve([]),
+        api.listTemplates ? api.listTemplates() : Promise.resolve([])
       ]);
+      templates = mergePendingTemplates(templates, cachedTemplates);
       state.cacheStale = false;
       if (offline) {
-        await offline.saveServerCopy({ projects, entries, photos: photoMeta });
+        await offline.saveServerCopy({ projects, entries, photos: photoMeta, templates });
       }
     } catch (error) {
       if (!offline) throw error;
@@ -990,6 +1038,7 @@
       projects = cached.projects;
       entries = cached.entries;
       photoMeta = cached.photos || [];
+      templates = cached.templates || [];
       state.cacheStale = true;
       setServerStatus(false, "Usando cópia local");
       if (!state.cacheNoticeShown) {
@@ -1001,6 +1050,7 @@
     state.projects = projects;
     state.serverEntries = entries;
     state.photoMeta = photoMeta;
+    state.templates = templates.map((template) => ({ ...template }));
     state.queue = offline ? await offline.listOps() : [];
     rebuildEntries();
 
@@ -1721,6 +1771,371 @@
     }
   }
 
+  // ---------- Fase 2B: modelos, sugestões, duplicar dia e ditado ----------
+  function mergePendingTemplates(serverTemplates, cachedTemplates) {
+    const list = Array.isArray(serverTemplates) ? serverTemplates.slice() : [];
+    const seen = new Set(list.map((template) => template.clientId).filter(Boolean));
+    const candidates = Array.isArray(cachedTemplates) ? cachedTemplates : [];
+    const pending = candidates.filter((template) => template && template.pendingSync && template.clientId && !seen.has(template.clientId));
+    return [...pending, ...list];
+  }
+
+  async function persistTemplates() {
+    if (!offline) return;
+    try {
+      await offline.setCache("templates", state.templates);
+    } catch (error) {
+      console.warn("[AGX] Não foi possível guardar os modelos no aparelho:", error);
+    }
+  }
+
+  async function flushPendingTemplates() {
+    if (!offline || state.serverOnline === false || !navigator.onLine) return;
+    const pending = state.templates.filter((template) => template.pendingSync);
+    if (!pending.length) return;
+    let changed = false;
+    for (const template of pending) {
+      try {
+        const saved = await api.saveTemplate(template);
+        const index = state.templates.findIndex((item) => item.clientId === template.clientId);
+        if (index >= 0) {
+          state.templates[index] = { ...saved, pendingSync: false };
+          changed = true;
+        }
+      } catch (error) {
+        console.warn("[AGX] Modelo ainda não sincronizado:", error);
+        break;
+      }
+    }
+    if (changed) {
+      await persistTemplates();
+      renderEntryTemplates();
+    }
+  }
+
+  function renderEntryTemplates() {
+    const container = $("#entry-templates");
+    if (!container) return;
+    if (!state.templates.length) {
+      container.innerHTML = '<p class="template-empty">Nenhum modelo salvo. Preencha turno ou descrição e use “Salvar modelo”.</p>';
+      return;
+    }
+    container.innerHTML = state.templates.map((template) => {
+      const key = template.clientId || template.id;
+      return `
+        <span class="template-chip ${template.pendingSync ? "pending" : ""}">
+          <button type="button" data-apply-template="${escapeHtml(key)}" title="Aplicar modelo">${escapeHtml(template.name || template.notes || template.shift)}</button>
+          <button type="button" class="template-remove" data-delete-template="${escapeHtml(key)}" aria-label="Excluir modelo ${escapeHtml(template.name || "")}">×</button>
+        </span>
+      `;
+    }).join("");
+  }
+
+  function applyTemplate(key) {
+    const template = state.templates.find((item) => (item.clientId || item.id) === key);
+    if (!template) return;
+    if (template.projectId) {
+      $("#entry-project").value = template.projectId;
+    }
+    $("#entry-shift").value = template.shift || "";
+    $("#entry-notes").value = template.notes || "";
+    renderNotesSuggestions();
+    showToast("Modelo aplicado", `“${template.name || template.notes || template.shift}” preenchido no formulário.`);
+  }
+
+  async function saveTemplateFromForm() {
+    try {
+      if (!offline) throw new Error("O armazenamento local não está disponível neste navegador.");
+      const projectId = $("#entry-project").value;
+      const shift = $("#entry-shift").value.trim();
+      const notes = $("#entry-notes").value.trim();
+      if (!shift && !notes) {
+        showToast("Modelo vazio", "Preencha o turno ou a descrição antes de salvar o modelo.", "warning");
+        return;
+      }
+      const now = new Date().toISOString();
+      const template = {
+        id: `local-${offline.uuid()}`,
+        clientId: offline.uuid(),
+        name: notes ? notes.slice(0, 40) : shift.slice(0, 40),
+        projectId,
+        shift,
+        notes,
+        createdAt: now,
+        updatedAt: now,
+        pendingSync: true
+      };
+      state.templates.unshift(template);
+      await persistTemplates();
+      renderEntryTemplates();
+
+      if (state.serverOnline === false) {
+        showToast("Modelo salvo no aparelho", "Ele será enviado ao servidor quando a conexão voltar.", "warning");
+        return;
+      }
+      try {
+        const saved = await api.saveTemplate(template);
+        const index = state.templates.findIndex((item) => item.clientId === template.clientId);
+        if (index >= 0) state.templates[index] = { ...saved, pendingSync: false };
+        await persistTemplates();
+        renderEntryTemplates();
+        showToast("Modelo salvo", "Disponível neste aparelho e no servidor para uso com um toque.");
+      } catch (error) {
+        showToast("Modelo salvo no aparelho", `O servidor não respondeu agora: ${error.message}`, "warning");
+      }
+    } catch (error) {
+      showToast("Não foi possível salvar o modelo", error.message, "error");
+    }
+  }
+
+  async function deleteTemplateByKey(key) {
+    const index = state.templates.findIndex((item) => (item.clientId || item.id) === key);
+    if (index < 0) return;
+    const template = state.templates[index];
+    const confirmed = await confirmAction({
+      title: "Excluir modelo?",
+      message: `“${template.name || template.notes || template.shift}” será removido do aparelho${template.pendingSync ? "" : " e do servidor"}.`,
+      confirmText: "Excluir modelo"
+    });
+    if (!confirmed) return;
+
+    if (!template.pendingSync && state.serverOnline !== false) {
+      try {
+        await api.deleteTemplate(template.id);
+      } catch (error) {
+        showToast("Não foi possível excluir", error.message, "error");
+        return;
+      }
+    }
+    state.templates.splice(index, 1);
+    await persistTemplates();
+    renderEntryTemplates();
+    showToast("Modelo excluído", "A lista de modelos foi atualizada.", "warning");
+  }
+
+  function renderNotesSuggestions() {
+    const container = $("#entry-notes-suggestions");
+    if (!container) return;
+    const projectId = $("#entry-project").value;
+    const current = $("#entry-notes").value.trim().toLowerCase();
+    const seen = new Set();
+    const suggestions = [];
+
+    const push = (text) => {
+      const value = String(text || "").trim();
+      if (!value || value.toLowerCase() === current) return;
+      const key = value.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      suggestions.push(value);
+    };
+
+    state.templates
+      .filter((template) => !projectId || !template.projectId || template.projectId === projectId)
+      .forEach((template) => push(template.notes || template.shift));
+
+    state.entries
+      .slice()
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+      .forEach((entry) => {
+        if (projectId && entry.projectId !== projectId) return;
+        push(entry.notes);
+      });
+
+    const visible = suggestions.slice(0, 6);
+    if (!visible.length) {
+      container.innerHTML = "";
+      return;
+    }
+    container.innerHTML = visible.map((text) =>
+      `<button class="suggestion-chip" type="button" data-notes-suggestion="${escapeHtml(text)}" title="Acrescentar à observação">${escapeHtml(text)}</button>`
+    ).join("");
+  }
+
+  function applyNotesSuggestion(text) {
+    const notes = $("#entry-notes");
+    const value = String(text || "").trim();
+    if (!value) return;
+    notes.value = notes.value.trim() ? `${notes.value.trim()} ${value}` : value;
+    notes.focus();
+    notes.dispatchEvent(new Event("input"));
+    renderNotesSuggestions();
+  }
+
+  function getSpeechRecognition() {
+    return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  }
+
+  function stopDictation() {
+    if (state.recognition) {
+      try { state.recognition.stop(); } catch (_) {}
+    }
+    state.dictationActive = false;
+    const button = $("#entry-dictate");
+    if (button) {
+      button.classList.remove("active");
+      button.setAttribute("aria-pressed", "false");
+    }
+  }
+
+  function setupDictation() {
+    const button = $("#entry-dictate");
+    if (!button) return;
+    const SpeechRecognition = getSpeechRecognition();
+    if (!SpeechRecognition) {
+      button.hidden = true;
+      return;
+    }
+    button.hidden = false;
+    button.addEventListener("click", () => {
+      if (state.dictationActive) {
+        stopDictation();
+        return;
+      }
+      const recognition = new SpeechRecognition();
+      recognition.lang = "pt-BR";
+      recognition.interimResults = false;
+      recognition.continuous = false;
+
+      recognition.onstart = () => {
+        state.recognition = recognition;
+        state.dictationActive = true;
+        button.classList.add("active");
+        button.setAttribute("aria-pressed", "true");
+        button.title = "Parar ditado";
+      };
+      recognition.onresult = (event) => {
+        let text = "";
+        for (let index = event.resultIndex; index < event.results.length; index += 1) {
+          if (event.results[index].isFinal) text += ` ${event.results[index][0].transcript}`;
+        }
+        text = text.trim();
+        if (!text) return;
+        const notes = $("#entry-notes");
+        notes.value = notes.value.trim() ? `${notes.value.trim()} ${text}` : text;
+        notes.dispatchEvent(new Event("input"));
+        renderNotesSuggestions();
+      };
+      recognition.onerror = (event) => {
+        const messages = {
+          "not-allowed": "Permita o uso do microfone nas configurações do navegador.",
+          "service-not-allowed": "O ditado não está disponível neste navegador.",
+          "no-speech": "Nenhuma fala foi detectada. Tente novamente.",
+          "audio-capture": "Microfone não encontrado neste aparelho.",
+          network: "O reconhecimento de voz precisa de conexão."
+        };
+        if (event.error !== "aborted") {
+          showToast("Ditado indisponível", messages[event.error] || "Não foi possível ouvir. Tente novamente.", "warning");
+        }
+      };
+      recognition.onend = () => {
+        state.recognition = null;
+        state.dictationActive = false;
+        button.classList.remove("active");
+        button.setAttribute("aria-pressed", "false");
+        button.title = "Ditar observação";
+      };
+
+      try {
+        recognition.start();
+      } catch (error) {
+        showToast("Ditado indisponível", error.message || "Não foi possível iniciar o microfone.", "warning");
+      }
+    });
+  }
+
+  function updateDuplicatePreview() {
+    const origin = $("#duplicate-origin").value;
+    const destination = $("#duplicate-destination").value;
+    const originEntries = state.entries.filter((entry) => entry.date === origin);
+    const destinationEntries = state.entries.filter((entry) => entry.date === destination);
+    const repeated = originEntries.filter((source) => destinationEntries.some((target) =>
+      target.projectId === source.projectId &&
+      String(target.shift || "") === String(source.shift || "") &&
+      String(target.notes || "") === String(source.notes || "")
+    )).length;
+
+    $("#duplicate-preview").textContent = originEntries.length
+      ? `${originEntries.length} ${originEntries.length === 1 ? "lançamento será copiado" : "lançamentos serão copiados"} de ${formatDateBR(origin)} para ${formatDateBR(destination)}. As fotos não são duplicadas.`
+      : `Nenhum lançamento encontrado em ${formatDateBR(origin)}.`;
+
+    const warning = $("#duplicate-warning");
+    if (repeated) {
+      warning.hidden = false;
+      warning.textContent = `Atenção: ${repeated} ${repeated === 1 ? "lançamento igual já existe" : "lançamentos iguais já existem"} no destino. Você pode continuar, mas ficarão duplicados.`;
+    } else {
+      warning.hidden = true;
+      warning.textContent = "";
+    }
+
+    const confirm = $("#duplicate-confirm");
+    if (confirm) confirm.disabled = !origin || !destination || origin === destination || !originEntries.length;
+  }
+
+  function openDuplicateDay() {
+    const origin = state.anchorDate || toISO(new Date());
+    $("#duplicate-origin").value = origin;
+    $("#duplicate-destination").value = toISO(addDays(parseISO(origin), 1));
+    updateDuplicatePreview();
+    openDialog($("#duplicate-dialog"));
+  }
+
+  async function confirmDuplicateDay(event) {
+    event.preventDefault();
+    if (!offline) {
+      showToast("Armazenamento indisponível", "Não é possível duplicar sem o banco local do navegador.", "error");
+      return;
+    }
+    const origin = $("#duplicate-origin").value;
+    const destination = $("#duplicate-destination").value;
+    if (!origin || !destination || origin === destination) {
+      showToast("Datas inválidas", "Escolha uma origem e um destino diferentes.", "warning");
+      return;
+    }
+    const sources = state.entries.filter((entry) => entry.date === origin);
+    if (!sources.length) {
+      showToast("Nada para duplicar", "O dia de origem não tem lançamentos.", "warning");
+      return;
+    }
+
+    const confirmed = await confirmAction({
+      title: "Duplicar dia?",
+      message: `${sources.length} ${sources.length === 1 ? "lançamento será criado" : "lançamentos serão criados"} em ${formatDateBR(destination)} como novos registros. As fotos não serão copiadas.`,
+      confirmText: "Duplicar agora",
+      danger: false
+    });
+    if (!confirmed) return;
+
+    const button = $("#duplicate-confirm");
+    button.disabled = true;
+    try {
+      for (const source of sources) {
+        await offline.queueCreate({
+          clientId: offline.uuid(),
+          date: destination,
+          projectId: source.projectId,
+          shift: source.shift,
+          notes: source.notes
+        });
+      }
+      closeDialog($("#duplicate-dialog"));
+      await refreshQueueAndRender();
+      state.anchorDate = destination;
+      renderSchedule();
+      showToast(
+        "Dia duplicado",
+        `${sources.length} ${sources.length === 1 ? "novo lançamento" : "novos lançamentos"} em ${formatDateBR(destination)}.`,
+        "success"
+      );
+      if (state.serverOnline !== false) await syncPending({ manual: false });
+    } catch (error) {
+      showToast("Não foi possível duplicar", error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+
   async function openEntryModal(entryId) {
     if (!state.projects.length) {
       showToast("Cadastre uma obra primeiro", "A escala precisa de uma obra para identificar o serviço.", "warning");
@@ -1728,6 +2143,7 @@
       return;
     }
 
+    stopDictation();
     $("#entry-form").reset();
     $("#entry-id").value = "";
     $("#delete-entry").hidden = true;
@@ -1736,6 +2152,7 @@
     state.removedPhotoIds.clear();
     state.removedLocalPhotoIds.clear();
     revokeEntryPhotoUrls();
+    renderEntryTemplates();
 
     if (entryId && entryId !== "new") {
       const entry = state.entries.find((item) => item.id === entryId);
@@ -1801,6 +2218,7 @@
     }
 
     openDialog($("#entry-dialog"));
+    renderNotesSuggestions();
     setTimeout(() => $("#entry-date").focus(), 50);
   }
 
