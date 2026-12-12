@@ -14,6 +14,7 @@ const ASSETS = [
   '/glass.css',
   '/app.js',
   '/api.js',
+  '/offline.js',
   '/export.js',
   '/manifest.json',
   '/icons/icon-192.svg',

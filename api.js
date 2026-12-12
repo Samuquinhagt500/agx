@@ -59,6 +59,8 @@
   function fromApiEntry(row) {
     return {
       id: row.id,
+      clientId: row.client_id || null,
+      revision: Number(row.revision) || 1,
       date: row.date,
       projectId: row.project_id,
       shift: row.shift || "",
@@ -165,19 +167,32 @@
       await request(`/api/entries/${id}`, { method: "DELETE" });
     },
 
+    // ---------- Sincronização offline (Fase 2A) ----------
+    async syncOperations(operations) {
+      return request("/api/sync", {
+        method: "POST",
+        body: JSON.stringify({ operations })
+      });
+    },
+
     // ---------- Fotos ----------
+    async listPhotoMeta() {
+      const rows = await request("/api/photos");
+      return rows.map(fromApiPhoto);
+    },
     async listPhotosForEntry(entryId) {
       const rows = await request(`/api/entries/${entryId}/photos`);
       return rows.map(fromApiPhoto);
     },
-    async savePhoto(entryId, file, existingId) {
+    async savePhoto(entryId, file, clientPhotoId) {
       const form = new FormData();
       form.append("photo", file);
-      const resp = await fetch(`${BASE_URL}/api/entries/${entryId}/photos`, {
+      if (clientPhotoId) form.append("client_photo_id", clientPhotoId);
+      const resp = await fetchWithTimeout(`${BASE_URL}/api/entries/${entryId}/photos`, {
         method: "POST",
         body: form
         // não defina Content-Type aqui; o navegador define com boundary
-      });
+      }, 120000);
       if (!resp.ok) {
         const text = await resp.text().catch(() => "");
         throw new Error(text || `Erro ${resp.status} ao enviar foto.`);

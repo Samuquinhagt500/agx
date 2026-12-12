@@ -24,6 +24,7 @@
 
   <script src="api.js" defer></script>
   <script src="db.js" defer></script>
+  <script src="offline.js" defer></script>
   <script src="export.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -79,6 +80,11 @@
           <h1 id="page-title">Minha escala</h1>
         </div>
         <div class="topbar-actions">
+          <button class="sync-badge" id="sync-badge" type="button" title="Estado da sincronização">
+            <span class="status-dot" id="sync-dot" aria-hidden="true"></span>
+            <span id="sync-label">Sincronizado</span>
+            <strong id="sync-count" hidden>0</strong>
+          </button>
           <div class="today-chip" title="Data de hoje">
             <span id="today-weekday">Hoje</span>
             <strong id="today-date">--/--</strong>
@@ -350,6 +356,51 @@
           </div>
         </div>
 
+        <section class="glass-panel offline-panel" id="offline-panel" aria-labelledby="offline-title">
+          <div class="health-head">
+            <span class="data-card-icon amber" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 7h16M4 12h16M4 17h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18.5" cy="17" r="2.5" stroke="currentColor" stroke-width="1.8"/></svg></span>
+            <div>
+              <h3 id="offline-title">Fila offline deste aparelho</h3>
+              <p id="offline-status-text">Verificando operações pendentes...</p>
+            </div>
+          </div>
+
+          <div class="offline-grid">
+            <div class="health-item">
+              <span>Pendentes</span>
+              <strong id="offline-pending-count">0</strong>
+              <small>aguardando o servidor</small>
+            </div>
+            <div class="health-item">
+              <span>Conflitos</span>
+              <strong id="offline-conflict-count">0</strong>
+              <small>precisam de decisão</small>
+            </div>
+            <div class="health-item">
+              <span>Com erro</span>
+              <strong id="offline-error-count">0</strong>
+              <small>podem ser reenviadas</small>
+            </div>
+            <div class="health-item">
+              <span>Fotos na fila</span>
+              <strong id="offline-photo-count">0</strong>
+              <small>guardadas no aparelho</small>
+            </div>
+            <div class="health-item">
+              <span>Último envio</span>
+              <strong id="offline-last-sync">—</strong>
+              <small>confirmação do servidor</small>
+            </div>
+          </div>
+
+          <div class="offline-actions">
+            <button class="secondary-button" id="offline-sync-now" type="button">Sincronizar agora</button>
+            <button class="secondary-button" id="offline-export" type="button">Exportar pendências</button>
+          </div>
+
+          <div class="offline-queue-list" id="offline-queue-list" aria-live="polite"></div>
+        </section>
+
         <section class="glass-panel health-panel" id="health-panel" aria-labelledby="health-title">
           <div class="health-head">
             <span class="data-card-icon green" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M3 12h4l2.5-6 4 12L16 12h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -541,6 +592,7 @@
           <div class="photo-progress" id="photo-progress" hidden>
             <span class="spinner"></span><span id="photo-progress-text">Processando fotos...</span>
           </div>
+          <p class="offline-photo-hint">As fotos ficam guardadas neste aparelho até o servidor confirmar o envio. Limite de 5 MB por foto.</p>
         </div>
       </div>
       <div class="dialog-footer">

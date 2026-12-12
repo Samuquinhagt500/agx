@@ -94,14 +94,14 @@ test('1. migração aplicada uma única vez e segunda inicialização não reapl
 
   const first = await createServer({ dataDir, backupDir, scheduler: false, log: silence });
   const applied = first.store.getAppliedMigrations();
-  assert.equal(applied.length, 1);
-  assert.equal(applied[0].version, VERSION.schema);
+  assert.equal(applied.length, VERSION.schema, 'uma migração por versão de esquema');
+  assert.equal(applied[applied.length - 1].version, VERSION.schema);
   first.shutdown();
 
   const second = await createServer({ dataDir, backupDir, scheduler: false, log: silence });
   const appliedAgain = second.store.getAppliedMigrations();
-  assert.equal(appliedAgain.length, 1, 'não deve registrar migração duplicada');
-  assert.equal(appliedAgain[0].applied_at, applied[0].applied_at, 'data de aplicação não muda');
+  assert.equal(appliedAgain.length, applied.length, 'não deve registrar migração duplicada');
+  assert.equal(appliedAgain[appliedAgain.length - 1].applied_at, applied[applied.length - 1].applied_at, 'data de aplicação não muda');
   second.shutdown();
 });
 
