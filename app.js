@@ -477,7 +477,7 @@
         renderHealth();
       }
       if (
-        state.queue.length &&
+        state.queue.some((op) => op.status !== "conflict") &&
         !state.syncing &&
         Date.now() - state.lastAutoSyncAt > 20000
       ) {
@@ -1270,10 +1270,12 @@
       let conflicts = 0;
       let errors = 0;
       let networkStopped = false;
+      let attempted = 0;
 
       for (const op of ops) {
         if (op.status === "conflict") continue;
         if (op.status === "error" && !manual) continue;
+        attempted += 1;
 
         let outcome;
         if (op.type === "photo") {
@@ -1300,8 +1302,10 @@
       }
 
       const now = new Date().toISOString();
-      state.lastSyncAt = now;
-      await offline.patchMeta({ lastSyncAt: now });
+      if (attempted > 0) {
+        state.lastSyncAt = now;
+        await offline.patchMeta({ lastSyncAt: now });
+      }
 
       if (changed && !networkStopped) {
         try {
@@ -1313,16 +1317,19 @@
         await refreshQueueAndRender();
       }
 
+      const pendingConflicts = state.queue.filter((op) => op.status === "conflict").length;
       state.syncing = false;
       updateSyncBadge();
 
       if (manual) {
         if (networkStopped) {
           showToast("Sincronização interrompida", "Sem conexão. As operações restantes continuam na fila.", "warning");
-        } else if (conflicts) {
-          showToast("Conflito de edição", `${conflicts} lançamento(s) precisam da sua decisão na fila offline.`, "warning");
+        } else if (conflicts || pendingConflicts) {
+          showToast("Conflito de edição", `${conflicts || pendingConflicts} lançamento(s) precisam da sua decisão na fila offline.`, "warning");
         } else if (errors) {
           showToast("Algumas operações falharam", `${errors} item(ns) continuam na fila com erro.`, "error");
+        } else if (!attempted) {
+          showToast("Nada para sincronizar", "A fila não tem operações pendentes.", "success");
         } else {
           showToast("Fila sincronizada", "Todas as operações confirmadas pelo servidor.", "success");
         }
