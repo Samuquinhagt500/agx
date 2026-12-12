@@ -24,6 +24,7 @@
 
   <script src="api.js" defer></script>
   <script src="db.js" defer></script>
+  <script src="offline.js" defer></script>
   <script src="export.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -79,6 +80,11 @@
           <h1 id="page-title">Minha escala</h1>
         </div>
         <div class="topbar-actions">
+          <button class="sync-badge" id="sync-badge" type="button" title="Estado da sincronização">
+            <span class="status-dot" id="sync-dot" aria-hidden="true"></span>
+            <span id="sync-label">Sincronizado</span>
+            <strong id="sync-count" hidden>0</strong>
+          </button>
           <div class="today-chip" title="Data de hoje">
             <span id="today-weekday">Hoje</span>
             <strong id="today-date">--/--</strong>
@@ -248,6 +254,7 @@
               <option value="">Todas as obras</option>
             </select>
           </label>
+          <button class="ghost-button duplicate-day-button" id="duplicate-day" type="button">Duplicar dia</button>
         </div>
 
         <div id="schedule-container" class="schedule-container" aria-live="polite"></div>
@@ -349,6 +356,51 @@
             <h2>Backup e armazenamento</h2>
           </div>
         </div>
+
+        <section class="glass-panel offline-panel" id="offline-panel" aria-labelledby="offline-title">
+          <div class="health-head">
+            <span class="data-card-icon amber" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 7h16M4 12h16M4 17h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18.5" cy="17" r="2.5" stroke="currentColor" stroke-width="1.8"/></svg></span>
+            <div>
+              <h3 id="offline-title">Fila offline deste aparelho</h3>
+              <p id="offline-status-text">Verificando operações pendentes...</p>
+            </div>
+          </div>
+
+          <div class="offline-grid">
+            <div class="health-item">
+              <span>Pendentes</span>
+              <strong id="offline-pending-count">0</strong>
+              <small>aguardando o servidor</small>
+            </div>
+            <div class="health-item">
+              <span>Conflitos</span>
+              <strong id="offline-conflict-count">0</strong>
+              <small>precisam de decisão</small>
+            </div>
+            <div class="health-item">
+              <span>Com erro</span>
+              <strong id="offline-error-count">0</strong>
+              <small>podem ser reenviadas</small>
+            </div>
+            <div class="health-item">
+              <span>Fotos na fila</span>
+              <strong id="offline-photo-count">0</strong>
+              <small>guardadas no aparelho</small>
+            </div>
+            <div class="health-item">
+              <span>Último envio</span>
+              <strong id="offline-last-sync">—</strong>
+              <small>confirmação do servidor</small>
+            </div>
+          </div>
+
+          <div class="offline-actions">
+            <button class="secondary-button" id="offline-sync-now" type="button">Sincronizar agora</button>
+            <button class="secondary-button" id="offline-export" type="button">Exportar pendências</button>
+          </div>
+
+          <div class="offline-queue-list" id="offline-queue-list" aria-live="polite"></div>
+        </section>
 
         <section class="glass-panel health-panel" id="health-panel" aria-labelledby="health-title">
           <div class="health-head">
@@ -526,9 +578,23 @@
           </datalist>
         </label>
         <label class="field span-2">
-          <span>Observação rápida do serviço</span>
+          <div class="field-label-row">
+            <span>Observação rápida do serviço</span>
+            <button class="dictate-button" id="entry-dictate" type="button" aria-pressed="false" title="Ditar observação" hidden>
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              Ditar
+            </button>
+          </div>
           <textarea id="entry-notes" maxlength="600" rows="3" placeholder="Ex.: troca do quadro de distribuição e testes de circuito"></textarea>
+          <div class="notes-suggestions" id="entry-notes-suggestions" aria-label="Sugestões de descrição"></div>
         </label>
+        <div class="field span-2 template-field">
+          <div class="field-label-row">
+            <span>Modelos de serviço</span>
+            <button class="ghost-button small" id="save-template" type="button">Salvar modelo</button>
+          </div>
+          <div class="template-list" id="entry-templates"></div>
+        </div>
         <div class="field span-2">
           <span>Fotos <small>(opcional)</small></span>
           <label class="upload-zone" for="entry-photos" id="upload-zone">
@@ -541,6 +607,7 @@
           <div class="photo-progress" id="photo-progress" hidden>
             <span class="spinner"></span><span id="photo-progress-text">Processando fotos...</span>
           </div>
+          <p class="offline-photo-hint">As fotos ficam guardadas neste aparelho até o servidor confirmar o envio. Limite de 5 MB por foto.</p>
         </div>
       </div>
       <div class="dialog-footer">
@@ -548,6 +615,34 @@
         <span class="footer-spacer"></span>
         <button class="ghost-button" type="button" data-close-dialog>Cancelar</button>
         <button class="primary-button" type="submit" id="entry-submit">Salvar entrada</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="app-dialog" id="duplicate-dialog">
+    <form method="dialog" id="duplicate-form">
+      <div class="dialog-header">
+        <div><p class="eyebrow">Cópia de escala</p><h2>Duplicar dia</h2></div>
+        <button class="icon-button compact" type="button" data-close-dialog aria-label="Fechar">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="dialog-body form-grid">
+        <label class="field">
+          <span>Dia de origem</span>
+          <input type="date" id="duplicate-origin" required>
+        </label>
+        <label class="field">
+          <span>Dia de destino</span>
+          <input type="date" id="duplicate-destination" required>
+        </label>
+        <div class="duplicate-preview span-2" id="duplicate-preview"></div>
+        <div class="duplicate-warning span-2" id="duplicate-warning" hidden></div>
+        <p class="duplicate-hint span-2">As cópias entram como novos lançamentos na fila offline, com identificação própria. Fotos não são duplicadas.</p>
+      </div>
+      <div class="dialog-footer">
+        <button class="ghost-button" type="button" data-close-dialog>Cancelar</button>
+        <button class="primary-button" type="submit" id="duplicate-confirm" disabled>Duplicar dia</button>
       </div>
     </form>
   </dialog>

@@ -14,6 +14,7 @@ const ASSETS = [
   '/glass.css',
   '/app.js',
   '/api.js',
+  '/offline.js',
   '/export.js',
   '/manifest.json',
   '/icons/icon-192.svg',
@@ -84,6 +85,22 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith((async () => {
+    // JS/CSS: rede primeiro para nunca servir index novo com código velho.
+    if (/\.(?:js|css)$/i.test(url.pathname)) {
+      try {
+        const response = await fetch(request);
+        if (response && response.ok) {
+          const cache = await caches.open(CACHE_NAME);
+          cache.put(request, response.clone()).catch(() => {});
+        }
+        return response;
+      } catch (_) {
+        const cached = await caches.match(request, { cacheName: CACHE_NAME });
+        if (cached) return cached;
+        return new Response('', { status: 504, statusText: 'Sem conexão' });
+      }
+    }
+
     const cached = await caches.match(request, { cacheName: CACHE_NAME });
     if (cached) return cached;
     try {

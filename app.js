@@ -2,18 +2,30 @@
   "use strict";
 
   const api = window.AGXAPI;
+  const offline = window.AGXOffline;
   const state = {
     view: "escala",
     mode: "day",
     anchorDate: "",
     filterProjectId: "",
     projects: [],
+    serverEntries: [],
     entries: [],
+    templates: [],
+    queue: [],
+    syncing: false,
+    lastSyncAt: null,
+    lastAutoSyncAt: 0,
+    cacheStale: false,
+    cacheNoticeShown: false,
     photoMeta: [],
     photoCountByEntry: new Map(),
     entryPhotos: [],
     removedPhotoIds: new Set(),
+    removedLocalPhotoIds: new Set(),
     pendingImageUrls: new Set(),
+    recognition: null,
+    dictationActive: false,
     serverOnline: null,
     serverStatusTimer: null,
     pdfExporting: false,
@@ -234,7 +246,220 @@
         if (panelDetail) panelDetail.textContent = detail || "Sem conexão com 100.86.109.110:8088";
       }
     }
+    updateSyncBadge();
   }
+
+  // ---------- Fase 2A: fila offline e cópia local ----------
+  function updateSyncBadge() {
+    const button = $("#sync-badge");
+    if (!button) return;
+    const pending = state.queue.length;
+    const conflicts = state.queue.filter((op) => op.status === "conflict").length;
+    const errors = state.queue.filter((op) => op.status === "error").length;
+    const dot = $("#sync-dot");
+    const label = $("#sync-label");
+    const count = $("#sync-count");
+    const online = state.serverOnline !== false;
+
+    button.classList.toggle("offline", !online);
+    button.classList.toggle("pending", pending > 0);
+    button.classList.toggle("conflict", conflicts > 0);
+    if (dot) dot.className = `status-dot ${online ? "online" : "offline"}`;
+    if (label) {
+      if (!online) label.textContent = pending ? `Offline · ${pending}` : "Offline";
+      else if (conflicts) label.textContent = "Conflito";
+      else if (pending) label.textContent = "Sincronizando";
+      else label.textContent = "Sincronizado";
+    }
+    if (count) {
+      count.textContent = String(pending);
+      count.hidden = pending === 0;
+    }
+    button.title = !online
+      ? `Sem conexão. ${pending} operação(ões) guardada(s) neste aparelho.`
+      : conflicts
+        ? `${conflicts} conflito(s) de edição precisam de decisão.`
+        : errors
+          ? `${errors} operação(ões) com erro na fila.`
+          : pending
+            ? `${pending} operação(ões) aguardando envio.`
+            : "Todos os dados deste aparelho estão sincronizados.";
+  }
+
+  function applyQueueToEntries(serverEntries, ops) {
+    const entries = (serverEntries || []).map((entry) => ({ ...entry }));
+    const findEntry = (op) => entries.find(
+      (entry) => (op.client_id && entry.clientId === op.client_id) ||
+        (op.entry_id && entry.id === op.entry_id)
+    );
+
+    for (const op of ops) {
+      if (op.type === "create") {
+        let entry = findEntry(op);
+        if (!entry) {
+          entry = {
+            id: `local-${op.client_id}`,
+            clientId: op.client_id,
+            revision: 0,
+            date: op.data?.date || "",
+            projectId: op.data?.project_id || "",
+            shift: op.data?.shift || "",
+            notes: op.data?.notes || "",
+            createdAt: op.created_at,
+            updatedAt: op.updated_at || op.created_at,
+            local: true
+          };
+          entries.push(entry);
+        }
+        entry.pending = true;
+        entry.opStatus = op.status;
+      } else if (op.type === "update") {
+        const entry = findEntry(op);
+        if (!entry) continue;
+        if (op.data) {
+          entry.date = op.data.date || entry.date;
+          entry.projectId = op.data.project_id || entry.projectId;
+          entry.shift = op.data.shift || "";
+          entry.notes = op.data.notes || "";
+        }
+        entry.pending = true;
+        entry.opStatus = op.status;
+      } else if (op.type === "delete") {
+        const index = entries.findIndex(
+          (entry) => (op.client_id && entry.clientId === op.client_id) ||
+            (op.entry_id && entry.id === op.entry_id)
+        );
+        if (index >= 0) entries.splice(index, 1);
+      }
+    }
+
+    return entries.sort((a, b) => {
+      const dateCompare = String(a.date || "").localeCompare(String(b.date || ""));
+      if (dateCompare !== 0) return dateCompare;
+      return String(a.createdAt || "").localeCompare(String(b.createdAt || ""));
+    });
+  }
+
+  function rebuildPhotoCounts() {
+    const map = new Map();
+    state.photoMeta.forEach((photo) => {
+      map.set(photo.entryId, (map.get(photo.entryId) || 0) + 1);
+    });
+    state.queue
+      .filter((op) => op.type === "photo")
+      .forEach((op) => {
+        const entry = state.entries.find((item) => item.clientId === op.client_id);
+        if (entry) map.set(entry.id, (map.get(entry.id) || 0) + 1);
+      });
+    state.photoCountByEntry = map;
+  }
+
+  function rebuildEntries() {
+    state.entries = applyQueueToEntries(state.serverEntries, state.queue);
+    rebuildPhotoCounts();
+  }
+
+  function renderOfflineQueue() {
+    const pending = state.queue.length;
+    const conflicts = state.queue.filter((op) => op.status === "conflict").length;
+    const errors = state.queue.filter((op) => op.status === "error").length;
+    const photos = state.queue.filter((op) => op.type === "photo").length;
+
+    const statusText = $("#offline-status-text");
+    if (statusText) {
+      if (state.serverOnline === false) {
+        statusText.textContent = pending
+          ? `Sem conexão. ${pending} operação(ões) guardada(s) neste aparelho e serão enviadas ao reconectar.`
+          : "Sem conexão com o servidor. Você pode continuar registrando; tudo fica guardado neste aparelho.";
+      } else if (conflicts) {
+        statusText.textContent = `${conflicts} edição(ões) entraram em conflito com o servidor. Escolha qual versão manter.`;
+      } else if (errors) {
+        statusText.textContent = `${errors} operação(ões) precisam de atenção antes de sair da fila.`;
+      } else if (pending) {
+        statusText.textContent = `${pending} operação(ões) aguardando envio.`;
+      } else {
+        statusText.textContent = "Nenhuma operação pendente. Este aparelho está sincronizado.";
+      }
+    }
+
+    const setValue = (selector, value) => {
+      const element = $(selector);
+      if (element) element.textContent = value;
+    };
+    setValue("#offline-pending-count", String(pending));
+    setValue("#offline-conflict-count", String(conflicts));
+    setValue("#offline-error-count", String(errors));
+    setValue("#offline-photo-count", String(photos));
+    setValue("#offline-last-sync", state.lastSyncAt ? formatDateTime(state.lastSyncAt) : "Ainda não sincronizou");
+
+    const list = $("#offline-queue-list");
+    if (!list) return;
+    if (!state.queue.length) {
+      list.innerHTML = '<p class="offline-empty">Nada na fila. Lançamentos e fotos deste aparelho já foram confirmados pelo servidor.</p>';
+      return;
+    }
+
+    const typeLabel = {
+      create: "Novo lançamento",
+      update: "Edição",
+      delete: "Exclusão",
+      photo: "Foto"
+    };
+
+    list.innerHTML = state.queue.map((op) => {
+      const status = op.status === "conflict" ? "conflito" : op.status === "error" ? "erro" : "na fila";
+      const data = op.data || {};
+      const detail = op.type === "photo"
+        ? "Foto guardada no aparelho"
+        : op.type === "delete"
+          ? "Exclusão registrada neste aparelho"
+          : `${formatDateBR(data.date || "")} · ${escapeHtml(projectById(data.project_id || data.projectId).name || "Obra")}`;
+      const message = op.last_error
+        ? `<p class="queue-message">${escapeHtml(op.last_error)}</p>`
+        : "";
+      let actions = "";
+      if (op.status === "conflict") {
+        const deleted = op.conflict && op.conflict.code === "DELETED";
+        actions = `
+          <div class="queue-actions">
+            ${deleted ? "" : `<button class="ghost-button small" type="button" data-conflict-choice="device" data-op-id="${escapeHtml(op.op_id)}">Usar aparelho</button>`}
+            <button class="secondary-button small" type="button" data-conflict-choice="server" data-op-id="${escapeHtml(op.op_id)}">Usar servidor</button>
+          </div>
+        `;
+      } else if (op.status === "error") {
+        actions = `
+          <div class="queue-actions">
+            <button class="ghost-button small" type="button" data-retry-op="${escapeHtml(op.op_id)}">Tentar de novo</button>
+            <button class="ghost-button small danger-text" type="button" data-discard-op="${escapeHtml(op.op_id)}">Descartar</button>
+          </div>
+        `;
+      }
+      return `
+        <article class="queue-item ${escapeHtml(op.status || "pending")}">
+          <div class="queue-item-head">
+            <strong>${typeLabel[op.type] || op.type}</strong>
+            <span class="queue-status">${status}</span>
+          </div>
+          <p class="queue-detail">${detail}</p>
+          ${message}
+          ${actions}
+        </article>
+      `;
+    }).join("");
+  }
+
+  async function refreshQueueAndRender() {
+    state.queue = await offline.listOps();
+    rebuildEntries();
+    updateSyncBadge();
+    renderSchedule();
+    renderStats();
+    renderProjects();
+    renderReportPreview();
+    renderDataStats();
+    renderOfflineQueue();
+  }
+
 
   function startServerStatusPolling() {
     if (state.serverStatusTimer) clearInterval(state.serverStatusTimer);
@@ -250,6 +475,17 @@
       if (state.view === "dados") {
         state.health = health;
         renderHealth();
+      }
+      if (
+        state.queue.some((op) => op.status !== "conflict") &&
+        !state.syncing &&
+        Date.now() - state.lastAutoSyncAt > 20000
+      ) {
+        state.lastAutoSyncAt = Date.now();
+        syncPending({ auto: true });
+      }
+      if (state.templates.some((template) => template.pendingSync)) {
+        flushPendingTemplates();
       }
     } catch (_) {
       setServerStatus(false, "Sem conexão");
@@ -318,8 +554,18 @@
 
     try {
       bindEvents();
+      if (offline) {
+        try {
+          await offline.init();
+          state.lastSyncAt = (await offline.getMeta()).lastSyncAt || null;
+        } catch (error) {
+          console.warn("[AGX] Armazenamento offline indisponível:", error);
+        }
+      }
       startServerStatusPolling();
       await loadData();
+      flushPendingTemplates();
+      if (navigator.onLine) syncPending({ auto: true });
       // Não bloqueia a inicialização da UI se o servidor estiver lento.
       carregarFuncionario();
       loadHealth();
@@ -606,6 +852,42 @@
       if (id) deleteEntry(id);
     });
 
+    // Fase 2B: duplicar dia, modelos, sugestões e ditado
+    const duplicateButton = $("#duplicate-day");
+    if (duplicateButton) duplicateButton.addEventListener("click", openDuplicateDay);
+    const duplicateForm = $("#duplicate-form");
+    if (duplicateForm) {
+      duplicateForm.addEventListener("submit", confirmDuplicateDay);
+      $("#duplicate-origin").addEventListener("change", updateDuplicatePreview);
+      $("#duplicate-destination").addEventListener("change", updateDuplicatePreview);
+    }
+    const templatesContainer = $("#entry-templates");
+    if (templatesContainer) {
+      templatesContainer.addEventListener("click", (event) => {
+        const applyButton = event.target.closest("[data-apply-template]");
+        if (applyButton) {
+          applyTemplate(applyButton.dataset.applyTemplate);
+          return;
+        }
+        const deleteButton = event.target.closest("[data-delete-template]");
+        if (deleteButton) deleteTemplateByKey(deleteButton.dataset.deleteTemplate);
+      });
+    }
+    const saveTemplateButton = $("#save-template");
+    if (saveTemplateButton) saveTemplateButton.addEventListener("click", saveTemplateFromForm);
+    const suggestions = $("#entry-notes-suggestions");
+    if (suggestions) {
+      suggestions.addEventListener("click", (event) => {
+        const chip = event.target.closest("[data-notes-suggestion]");
+        if (chip) applyNotesSuggestion(chip.dataset.notesSuggestion);
+      });
+    }
+    const notesInput = $("#entry-notes");
+    if (notesInput) notesInput.addEventListener("input", renderNotesSuggestions);
+    const entryProjectSelect = $("#entry-project");
+    if (entryProjectSelect) entryProjectSelect.addEventListener("change", renderNotesSuggestions);
+    setupDictation();
+
     $("#project-color").addEventListener("input", (event) => {
       $("#project-color-value").textContent = event.target.value.toUpperCase();
       updatePaletteSelection(event.target.value);
@@ -616,9 +898,11 @@
     });
 
     $("#entry-dialog").addEventListener("close", () => {
+      stopDictation();
       revokeEntryPhotoUrls();
       state.entryPhotos = [];
       state.removedPhotoIds.clear();
+      state.removedLocalPhotoIds.clear();
       $("#entry-photos").value = "";
       $("#photo-progress").hidden = true;
     });
@@ -648,6 +932,7 @@
       if (index < 0) return;
       const [removed] = state.entryPhotos.splice(index, 1);
       if (removed.existingId) state.removedPhotoIds.add(removed.existingId);
+      if (removed.localPhotoId) state.removedLocalPhotoIds.add(removed.localPhotoId);
       if (removed.previewUrl) {
         URL.revokeObjectURL(removed.previewUrl);
         state.pendingImageUrls.delete(removed.previewUrl);
@@ -680,25 +965,94 @@
       if (file) restoreBackupFromFile(file);
     });
     $("#update-app").addEventListener("click", updateApp);
+
+    // Fase 2A: indicador, fila e reconexão automática
+    const syncBadge = $("#sync-badge");
+    if (syncBadge) {
+      syncBadge.addEventListener("click", () => {
+        switchView("dados");
+        const panel = $("#offline-panel");
+        if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+    const syncNow = $("#offline-sync-now");
+    if (syncNow) syncNow.addEventListener("click", () => syncPending({ manual: true }));
+    const exportPending = $("#offline-export");
+    if (exportPending) exportPending.addEventListener("click", exportPendingQueue);
+    const queueList = $("#offline-queue-list");
+    if (queueList) {
+      queueList.addEventListener("click", async (event) => {
+        const conflictButton = event.target.closest("[data-conflict-choice]");
+        if (conflictButton) {
+          await resolveConflict(conflictButton.dataset.opId, conflictButton.dataset.conflictChoice);
+          return;
+        }
+        const retryButton = event.target.closest("[data-retry-op]");
+        if (retryButton) {
+          await retryOperation(retryButton.dataset.retryOp);
+          return;
+        }
+        const discardButton = event.target.closest("[data-discard-op]");
+        if (discardButton) {
+          await discardOperation(discardButton.dataset.discardOp);
+        }
+      });
+    }
+    window.addEventListener("online", async () => {
+      showToast("Conexão restabelecida", "Enviando as operações guardadas neste aparelho.", "success");
+      await checkServerStatus();
+      syncPending({ auto: true });
+    });
+    window.addEventListener("offline", () => {
+      setServerStatus(false, "Sem conexão");
+      renderOfflineQueue();
+    });
   }
 
   async function loadData() {
-    if (state.serverOnline === false) {
-      throw new Error("Servidor offline. Não foi possível carregar os dados.");
+    let projects;
+    let entries;
+    let photoMeta;
+    let templates;
+    const cachedTemplates = offline ? await offline.getCache("templates", []) : [];
+
+    try {
+      if (state.serverOnline === false) {
+        throw new Error("Servidor offline. Não foi possível carregar os dados.");
+      }
+      [projects, entries, photoMeta, templates] = await Promise.all([
+        api.listProjects(),
+        api.listEntries(),
+        api.listPhotoMeta ? api.listPhotoMeta() : Promise.resolve([]),
+        api.listTemplates ? api.listTemplates() : Promise.resolve([])
+      ]);
+      templates = mergePendingTemplates(templates, cachedTemplates);
+      state.cacheStale = false;
+      if (offline) {
+        await offline.saveServerCopy({ projects, entries, photos: photoMeta, templates });
+      }
+    } catch (error) {
+      if (!offline) throw error;
+      const cached = await offline.getCachedData();
+      if (!cached.projects.length && !cached.entries.length) throw error;
+      projects = cached.projects;
+      entries = cached.entries;
+      photoMeta = cached.photos || [];
+      templates = cached.templates || [];
+      state.cacheStale = true;
+      setServerStatus(false, "Usando cópia local");
+      if (!state.cacheNoticeShown) {
+        state.cacheNoticeShown = true;
+        showToast("Modo offline", "Mostrando a última cópia salva neste aparelho. Novos lançamentos ficam na fila.", "warning");
+      }
     }
-    const [projects, entries, photoMeta] = await Promise.all([
-      api.listProjects(),
-      api.listEntries(),
-      api.listPhotoMeta ? api.listPhotoMeta() : Promise.resolve([])
-    ]);
 
     state.projects = projects;
-    state.entries = entries;
+    state.serverEntries = entries;
     state.photoMeta = photoMeta;
-    state.photoCountByEntry = new Map();
-    photoMeta.forEach((photo) => {
-      state.photoCountByEntry.set(photo.entryId, (state.photoCountByEntry.get(photo.entryId) || 0) + 1);
-    });
+    state.templates = templates.map((template) => ({ ...template }));
+    state.queue = offline ? await offline.listOps() : [];
+    rebuildEntries();
 
     if (state.filterProjectId && !state.projects.some((project) => project.id === state.filterProjectId)) {
       state.filterProjectId = "";
@@ -711,6 +1065,358 @@
     renderSchedule();
     renderReportPreview();
     renderDataStats();
+    renderOfflineQueue();
+    updateSyncBadge();
+  }
+
+  // ---------- Motor de sincronização (Fase 2A) ----------
+  let syncPromise = null;
+
+  function isNetworkError(error) {
+    const message = String((error && error.message) || error || "");
+    return /fetch|network|conex|tempo esgotado|abort|offline|failed/i.test(message);
+  }
+
+  async function mapEntryClient(clientId, entryId) {
+    if (!offline || !clientId || !entryId) return;
+    const map = (await offline.getCache("entryMap", {})) || {};
+    map[clientId] = entryId;
+    await offline.setCache("entryMap", map);
+  }
+
+  async function resolveServerEntryId(clientId) {
+    if (!clientId || !offline) return null;
+    const map = (await offline.getCache("entryMap", {})) || {};
+    if (map[clientId]) return map[clientId];
+    const known = state.serverEntries.find((entry) => entry.clientId === clientId);
+    if (known) {
+      await mapEntryClient(clientId, known.id);
+      return known.id;
+    }
+    try {
+      const entries = await api.listEntries();
+      const found = entries.find((entry) => entry.clientId === clientId);
+      if (found) {
+        await mapEntryClient(clientId, found.id);
+        return found.id;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function entryDataMatches(data, entry) {
+    if (!data || !entry) return true;
+    return String(data.date || "") === String(entry.date || "") &&
+      String(data.project_id || "") === String(entry.project_id || "") &&
+      String(data.shift || "") === String(entry.shift || "") &&
+      String(data.notes || "") === String(entry.notes || "");
+  }
+
+  async function pushEntryOperation(op) {
+    const payload = {
+      op_id: op.op_id,
+      type: op.type,
+      client_id: op.client_id
+    };
+    if (op.type === "delete") {
+      if (op.entry_id && !String(op.entry_id).startsWith("local-")) payload.entry_id = op.entry_id;
+    } else {
+      payload.data = op.data || {};
+      if (op.type === "update") {
+        payload.base_revision = Number(op.base_revision) || 1;
+        const serverId = op.entry_id && !String(op.entry_id).startsWith("local-")
+          ? op.entry_id
+          : await resolveServerEntryId(op.client_id);
+        if (serverId) payload.entry_id = serverId;
+      }
+    }
+
+    let response;
+    try {
+      response = await api.syncOperations([payload]);
+    } catch (error) {
+      return {
+        outcome: isNetworkError(error) ? "network" : "error",
+        op: {
+          ...op,
+          status: isNetworkError(error) ? op.status : "error",
+          attempts: (Number(op.attempts) || 0) + 1,
+          last_error: error.message || "Falha ao contatar o servidor."
+        }
+      };
+    }
+
+    const result = response && Array.isArray(response.results) ? response.results[0] : null;
+    if (!result) {
+      return {
+        outcome: "error",
+        op: { ...op, status: "error", last_error: "Resposta inválida do servidor." }
+      };
+    }
+
+    if (result.status === "accepted" || result.status === "duplicated") {
+      if (result.entry && result.entry.client_id) {
+        await mapEntryClient(result.entry.client_id, result.entry.id);
+      }
+
+      // Se o servidor confirmou uma versão antiga desta operação (resposta perdida
+      // e o usuário voltou a editar), envia a diferença como uma nova edição.
+      const confirmed = result.entry;
+      const canFollowUp = confirmed && !confirmed.deleted_at &&
+        (op.type === "create" || op.type === "update") &&
+        !entryDataMatches(op.data, confirmed);
+      if (canFollowUp) {
+        const followUp = {
+          ...op,
+          op_id: offline.uuid(),
+          type: "update",
+          entry_id: confirmed.id,
+          base_revision: Number(confirmed.revision) || 1,
+          status: "pending",
+          attempts: 0,
+          last_error: null,
+          conflict: null
+        };
+        await offline.deleteOp(op.op_id);
+        await offline.putOp(followUp);
+        return pushEntryOperation(followUp);
+      }
+
+      await offline.deleteOp(op.op_id);
+      return { outcome: "done", result };
+    }
+
+    if (result.status === "conflict") {
+      return {
+        outcome: "conflict",
+        op: {
+          ...op,
+          status: "conflict",
+          last_error: result.message || "Conflito de edição.",
+          conflict: {
+            code: result.code || "CONFLICT",
+            message: result.message || "Conflito de edição.",
+            server_entry: result.entry || null
+          }
+        }
+      };
+    }
+
+    return {
+      outcome: "error",
+      op: {
+        ...op,
+        status: "error",
+        attempts: (Number(op.attempts) || 0) + 1,
+        last_error: result.message || result.code || "Erro ao sincronizar."
+      }
+    };
+  }
+
+  async function pushPhotoOperation(op) {
+    const record = await offline.getPhoto(op.photo_id);
+    if (!record) {
+      await offline.deleteOp(op.op_id);
+      return { outcome: "done" };
+    }
+
+    const entryId = await resolveServerEntryId(op.client_id);
+    if (!entryId) {
+      return {
+        outcome: "waiting",
+        op: {
+          ...op,
+          last_error: "Aguardando o lançamento ser confirmado no servidor.",
+          attempts: (Number(op.attempts) || 0) + 1
+        }
+      };
+    }
+
+    try {
+      const file = new File([record.blob], record.name, { type: record.type || "image/jpeg" });
+      await api.savePhoto(entryId, file, op.photo_id);
+      await offline.removePhotoOp(op.photo_id);
+      return { outcome: "done" };
+    } catch (error) {
+      const network = isNetworkError(error);
+      return {
+        outcome: network ? "network" : "error",
+        op: {
+          ...op,
+          status: network ? op.status : "error",
+          attempts: (Number(op.attempts) || 0) + 1,
+          last_error: error.message || "Falha ao enviar a foto."
+        }
+      };
+    }
+  }
+
+  async function syncPending({ manual = false } = {}) {
+    if (!offline) return { skipped: true };
+    if (syncPromise) return syncPromise;
+    if (state.serverOnline === false || !navigator.onLine) {
+      if (manual) {
+        showToast("Sem conexão", "As operações continuam guardadas neste aparelho.", "warning");
+        renderOfflineQueue();
+      }
+      return { offline: true };
+    }
+
+    syncPromise = (async () => {
+      state.syncing = true;
+      updateSyncBadge();
+      const ops = await offline.listOps();
+      let changed = false;
+      let conflicts = 0;
+      let errors = 0;
+      let networkStopped = false;
+      let attempted = 0;
+
+      for (const op of ops) {
+        if (op.status === "conflict") continue;
+        if (op.status === "error" && !manual) continue;
+        attempted += 1;
+
+        let outcome;
+        if (op.type === "photo") {
+          outcome = await pushPhotoOperation(op);
+        } else {
+          outcome = await pushEntryOperation(op);
+        }
+
+        if (outcome.outcome === "done") {
+          changed = true;
+        } else if (outcome.outcome === "waiting") {
+          await offline.putOp(outcome.op);
+        } else if (outcome.outcome === "conflict") {
+          conflicts += 1;
+          await offline.putOp(outcome.op);
+        } else if (outcome.outcome === "error") {
+          errors += 1;
+          await offline.putOp(outcome.op);
+        } else if (outcome.outcome === "network") {
+          await offline.putOp(outcome.op);
+          networkStopped = true;
+          break;
+        }
+      }
+
+      const now = new Date().toISOString();
+      if (attempted > 0) {
+        state.lastSyncAt = now;
+        await offline.patchMeta({ lastSyncAt: now });
+      }
+
+      if (changed && !networkStopped) {
+        try {
+          await loadData();
+        } catch (_) {
+          await refreshQueueAndRender();
+        }
+      } else {
+        await refreshQueueAndRender();
+      }
+
+      const pendingConflicts = state.queue.filter((op) => op.status === "conflict").length;
+      state.syncing = false;
+      updateSyncBadge();
+
+      if (manual) {
+        if (networkStopped) {
+          showToast("Sincronização interrompida", "Sem conexão. As operações restantes continuam na fila.", "warning");
+        } else if (conflicts || pendingConflicts) {
+          showToast("Conflito de edição", `${conflicts || pendingConflicts} lançamento(s) precisam da sua decisão na fila offline.`, "warning");
+        } else if (errors) {
+          showToast("Algumas operações falharam", `${errors} item(ns) continuam na fila com erro.`, "error");
+        } else if (!attempted) {
+          showToast("Nada para sincronizar", "A fila não tem operações pendentes.", "success");
+        } else {
+          showToast("Fila sincronizada", "Todas as operações confirmadas pelo servidor.", "success");
+        }
+      } else if (conflicts) {
+        showToast("Conflito de edição", "Abra Dados → Fila offline para escolher a versão que deve valer.", "warning");
+      } else if (changed && !networkStopped) {
+        showToast("Sincronizado", "As operações guardadas foram enviadas ao servidor.", "success");
+      }
+
+      return { changed, conflicts, errors, networkStopped };
+    })().finally(() => {
+      syncPromise = null;
+      state.syncing = false;
+      updateSyncBadge();
+    });
+
+    return syncPromise;
+  }
+
+  async function resolveConflict(opId, choice) {
+    const op = await offline.getOp(opId);
+    if (!op) return;
+
+    if (choice === "server" || (op.conflict && op.conflict.code === "DELETED")) {
+      await offline.deleteOp(opId);
+      await refreshQueueAndRender();
+      if (state.serverOnline !== false) {
+        try {
+          await loadData();
+        } catch (_) {}
+      }
+      showToast("Versão do servidor mantida", "A alteração feita neste aparelho foi descartada.", "warning");
+      return;
+    }
+
+    const serverEntry = op.conflict && op.conflict.server_entry;
+    const next = {
+      ...op,
+      op_id: offline.uuid(),
+      status: "pending",
+      base_revision: Number(serverEntry && serverEntry.revision) || Number(op.base_revision) || 1,
+      attempts: 0,
+      last_error: null,
+      conflict: null
+    };
+    await offline.deleteOp(opId);
+    await offline.putOp(next);
+    await refreshQueueAndRender();
+    syncPending({ manual: true });
+  }
+
+  async function retryOperation(opId) {
+    const op = await offline.getOp(opId);
+    if (!op) return;
+    await offline.deleteOp(opId);
+    await offline.putOp({ ...op, op_id: offline.uuid(), status: "pending", attempts: 0, last_error: null, conflict: null });
+    await refreshQueueAndRender();
+    syncPending({ manual: true });
+  }
+
+  async function discardOperation(opId) {
+    const confirmed = await confirmAction({
+      title: "Descartar operação?",
+      message: "Esta alteração feita no aparelho será perdida e não será enviada ao servidor.",
+      confirmText: "Descartar"
+    });
+    if (!confirmed) return;
+    await offline.deleteOp(opId);
+    await refreshQueueAndRender();
+    showToast("Operação descartada", "A fila foi atualizada.", "warning");
+  }
+
+  async function exportPendingQueue() {
+    try {
+      if (!offline) throw new Error("Armazenamento offline indisponível.");
+      const data = await offline.exportPending();
+      if (!data.operations.length) {
+        showToast("Nada para exportar", "A fila offline está vazia.", "warning");
+        return;
+      }
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const stamp = new Date().toISOString().slice(0, 10);
+      window.AGXExport.downloadBlob(blob, `agx-pendencias-${stamp}.json`);
+      showToast("Pendências exportadas", `${data.operations.length} operação(ões) e ${data.photos.length} foto(s) no arquivo.`);
+    } catch (error) {
+      showToast("Não foi possível exportar", error.message, "error");
+    }
   }
 
   function switchView(view, updateHash = true) {
@@ -886,6 +1592,13 @@
     const project = projectById(entry.projectId);
     const color = safeColor(project.color);
     const photoCount = state.photoCountByEntry.get(entry.id) || 0;
+    const syncState = entry.pending
+      ? entry.opStatus === "conflict"
+        ? '<span class="entry-sync conflict">Conflito</span>'
+        : entry.opStatus === "error"
+          ? '<span class="entry-sync error">Erro ao enviar</span>'
+          : '<span class="entry-sync pending">Pendente</span>'
+      : "";
     return `
       <article class="entry-card" style="--project-color:${color}">
         <div class="entry-time">
@@ -894,6 +1607,7 @@
         </div>
         <div class="entry-main">
           <span class="project-badge">${escapeHtml(project.name)}</span>
+          ${syncState}
           <h3>${escapeHtml(entry.notes || "Serviço programado")}</h3>
           <p>${escapeHtml(entry.notes || "Sem observações rápidas para este serviço.")}</p>
           <div class="entry-meta">
@@ -1064,6 +1778,371 @@
     }
   }
 
+  // ---------- Fase 2B: modelos, sugestões, duplicar dia e ditado ----------
+  function mergePendingTemplates(serverTemplates, cachedTemplates) {
+    const list = Array.isArray(serverTemplates) ? serverTemplates.slice() : [];
+    const seen = new Set(list.map((template) => template.clientId).filter(Boolean));
+    const candidates = Array.isArray(cachedTemplates) ? cachedTemplates : [];
+    const pending = candidates.filter((template) => template && template.pendingSync && template.clientId && !seen.has(template.clientId));
+    return [...pending, ...list];
+  }
+
+  async function persistTemplates() {
+    if (!offline) return;
+    try {
+      await offline.setCache("templates", state.templates);
+    } catch (error) {
+      console.warn("[AGX] Não foi possível guardar os modelos no aparelho:", error);
+    }
+  }
+
+  async function flushPendingTemplates() {
+    if (!offline || state.serverOnline === false || !navigator.onLine) return;
+    const pending = state.templates.filter((template) => template.pendingSync);
+    if (!pending.length) return;
+    let changed = false;
+    for (const template of pending) {
+      try {
+        const saved = await api.saveTemplate(template);
+        const index = state.templates.findIndex((item) => item.clientId === template.clientId);
+        if (index >= 0) {
+          state.templates[index] = { ...saved, pendingSync: false };
+          changed = true;
+        }
+      } catch (error) {
+        console.warn("[AGX] Modelo ainda não sincronizado:", error);
+        break;
+      }
+    }
+    if (changed) {
+      await persistTemplates();
+      renderEntryTemplates();
+    }
+  }
+
+  function renderEntryTemplates() {
+    const container = $("#entry-templates");
+    if (!container) return;
+    if (!state.templates.length) {
+      container.innerHTML = '<p class="template-empty">Nenhum modelo salvo. Preencha turno ou descrição e use “Salvar modelo”.</p>';
+      return;
+    }
+    container.innerHTML = state.templates.map((template) => {
+      const key = template.clientId || template.id;
+      return `
+        <span class="template-chip ${template.pendingSync ? "pending" : ""}">
+          <button type="button" data-apply-template="${escapeHtml(key)}" title="Aplicar modelo">${escapeHtml(template.name || template.notes || template.shift)}</button>
+          <button type="button" class="template-remove" data-delete-template="${escapeHtml(key)}" aria-label="Excluir modelo ${escapeHtml(template.name || "")}">×</button>
+        </span>
+      `;
+    }).join("");
+  }
+
+  function applyTemplate(key) {
+    const template = state.templates.find((item) => (item.clientId || item.id) === key);
+    if (!template) return;
+    if (template.projectId) {
+      $("#entry-project").value = template.projectId;
+    }
+    $("#entry-shift").value = template.shift || "";
+    $("#entry-notes").value = template.notes || "";
+    renderNotesSuggestions();
+    showToast("Modelo aplicado", `“${template.name || template.notes || template.shift}” preenchido no formulário.`);
+  }
+
+  async function saveTemplateFromForm() {
+    try {
+      if (!offline) throw new Error("O armazenamento local não está disponível neste navegador.");
+      const projectId = $("#entry-project").value;
+      const shift = $("#entry-shift").value.trim();
+      const notes = $("#entry-notes").value.trim();
+      if (!shift && !notes) {
+        showToast("Modelo vazio", "Preencha o turno ou a descrição antes de salvar o modelo.", "warning");
+        return;
+      }
+      const now = new Date().toISOString();
+      const template = {
+        id: `local-${offline.uuid()}`,
+        clientId: offline.uuid(),
+        name: notes ? notes.slice(0, 40) : shift.slice(0, 40),
+        projectId,
+        shift,
+        notes,
+        createdAt: now,
+        updatedAt: now,
+        pendingSync: true
+      };
+      state.templates.unshift(template);
+      await persistTemplates();
+      renderEntryTemplates();
+
+      if (state.serverOnline === false) {
+        showToast("Modelo salvo no aparelho", "Ele será enviado ao servidor quando a conexão voltar.", "warning");
+        return;
+      }
+      try {
+        const saved = await api.saveTemplate(template);
+        const index = state.templates.findIndex((item) => item.clientId === template.clientId);
+        if (index >= 0) state.templates[index] = { ...saved, pendingSync: false };
+        await persistTemplates();
+        renderEntryTemplates();
+        showToast("Modelo salvo", "Disponível neste aparelho e no servidor para uso com um toque.");
+      } catch (error) {
+        showToast("Modelo salvo no aparelho", `O servidor não respondeu agora: ${error.message}`, "warning");
+      }
+    } catch (error) {
+      showToast("Não foi possível salvar o modelo", error.message, "error");
+    }
+  }
+
+  async function deleteTemplateByKey(key) {
+    const index = state.templates.findIndex((item) => (item.clientId || item.id) === key);
+    if (index < 0) return;
+    const template = state.templates[index];
+    const confirmed = await confirmAction({
+      title: "Excluir modelo?",
+      message: `“${template.name || template.notes || template.shift}” será removido do aparelho${template.pendingSync ? "" : " e do servidor"}.`,
+      confirmText: "Excluir modelo"
+    });
+    if (!confirmed) return;
+
+    if (!template.pendingSync && state.serverOnline !== false) {
+      try {
+        await api.deleteTemplate(template.id);
+      } catch (error) {
+        showToast("Não foi possível excluir", error.message, "error");
+        return;
+      }
+    }
+    state.templates.splice(index, 1);
+    await persistTemplates();
+    renderEntryTemplates();
+    showToast("Modelo excluído", "A lista de modelos foi atualizada.", "warning");
+  }
+
+  function renderNotesSuggestions() {
+    const container = $("#entry-notes-suggestions");
+    if (!container) return;
+    const projectId = $("#entry-project").value;
+    const current = $("#entry-notes").value.trim().toLowerCase();
+    const seen = new Set();
+    const suggestions = [];
+
+    const push = (text) => {
+      const value = String(text || "").trim();
+      if (!value || value.toLowerCase() === current) return;
+      const key = value.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      suggestions.push(value);
+    };
+
+    state.templates
+      .filter((template) => !projectId || !template.projectId || template.projectId === projectId)
+      .forEach((template) => push(template.notes || template.shift));
+
+    state.entries
+      .slice()
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+      .forEach((entry) => {
+        if (projectId && entry.projectId !== projectId) return;
+        push(entry.notes);
+      });
+
+    const visible = suggestions.slice(0, 6);
+    if (!visible.length) {
+      container.innerHTML = "";
+      return;
+    }
+    container.innerHTML = visible.map((text) =>
+      `<button class="suggestion-chip" type="button" data-notes-suggestion="${escapeHtml(text)}" title="Acrescentar à observação">${escapeHtml(text)}</button>`
+    ).join("");
+  }
+
+  function applyNotesSuggestion(text) {
+    const notes = $("#entry-notes");
+    const value = String(text || "").trim();
+    if (!value) return;
+    notes.value = notes.value.trim() ? `${notes.value.trim()} ${value}` : value;
+    notes.focus();
+    notes.dispatchEvent(new Event("input"));
+    renderNotesSuggestions();
+  }
+
+  function getSpeechRecognition() {
+    return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  }
+
+  function stopDictation() {
+    if (state.recognition) {
+      try { state.recognition.stop(); } catch (_) {}
+    }
+    state.dictationActive = false;
+    const button = $("#entry-dictate");
+    if (button) {
+      button.classList.remove("active");
+      button.setAttribute("aria-pressed", "false");
+    }
+  }
+
+  function setupDictation() {
+    const button = $("#entry-dictate");
+    if (!button) return;
+    const SpeechRecognition = getSpeechRecognition();
+    if (!SpeechRecognition) {
+      button.hidden = true;
+      return;
+    }
+    button.hidden = false;
+    button.addEventListener("click", () => {
+      if (state.dictationActive) {
+        stopDictation();
+        return;
+      }
+      const recognition = new SpeechRecognition();
+      recognition.lang = "pt-BR";
+      recognition.interimResults = false;
+      recognition.continuous = false;
+
+      recognition.onstart = () => {
+        state.recognition = recognition;
+        state.dictationActive = true;
+        button.classList.add("active");
+        button.setAttribute("aria-pressed", "true");
+        button.title = "Parar ditado";
+      };
+      recognition.onresult = (event) => {
+        let text = "";
+        for (let index = event.resultIndex; index < event.results.length; index += 1) {
+          if (event.results[index].isFinal) text += ` ${event.results[index][0].transcript}`;
+        }
+        text = text.trim();
+        if (!text) return;
+        const notes = $("#entry-notes");
+        notes.value = notes.value.trim() ? `${notes.value.trim()} ${text}` : text;
+        notes.dispatchEvent(new Event("input"));
+        renderNotesSuggestions();
+      };
+      recognition.onerror = (event) => {
+        const messages = {
+          "not-allowed": "Permita o uso do microfone nas configurações do navegador.",
+          "service-not-allowed": "O ditado não está disponível neste navegador.",
+          "no-speech": "Nenhuma fala foi detectada. Tente novamente.",
+          "audio-capture": "Microfone não encontrado neste aparelho.",
+          network: "O reconhecimento de voz precisa de conexão."
+        };
+        if (event.error !== "aborted") {
+          showToast("Ditado indisponível", messages[event.error] || "Não foi possível ouvir. Tente novamente.", "warning");
+        }
+      };
+      recognition.onend = () => {
+        state.recognition = null;
+        state.dictationActive = false;
+        button.classList.remove("active");
+        button.setAttribute("aria-pressed", "false");
+        button.title = "Ditar observação";
+      };
+
+      try {
+        recognition.start();
+      } catch (error) {
+        showToast("Ditado indisponível", error.message || "Não foi possível iniciar o microfone.", "warning");
+      }
+    });
+  }
+
+  function updateDuplicatePreview() {
+    const origin = $("#duplicate-origin").value;
+    const destination = $("#duplicate-destination").value;
+    const originEntries = state.entries.filter((entry) => entry.date === origin);
+    const destinationEntries = state.entries.filter((entry) => entry.date === destination);
+    const repeated = originEntries.filter((source) => destinationEntries.some((target) =>
+      target.projectId === source.projectId &&
+      String(target.shift || "") === String(source.shift || "") &&
+      String(target.notes || "") === String(source.notes || "")
+    )).length;
+
+    $("#duplicate-preview").textContent = originEntries.length
+      ? `${originEntries.length} ${originEntries.length === 1 ? "lançamento será copiado" : "lançamentos serão copiados"} de ${formatDateBR(origin)} para ${formatDateBR(destination)}. As fotos não são duplicadas.`
+      : `Nenhum lançamento encontrado em ${formatDateBR(origin)}.`;
+
+    const warning = $("#duplicate-warning");
+    if (repeated) {
+      warning.hidden = false;
+      warning.textContent = `Atenção: ${repeated} ${repeated === 1 ? "lançamento igual já existe" : "lançamentos iguais já existem"} no destino. Você pode continuar, mas ficarão duplicados.`;
+    } else {
+      warning.hidden = true;
+      warning.textContent = "";
+    }
+
+    const confirm = $("#duplicate-confirm");
+    if (confirm) confirm.disabled = !origin || !destination || origin === destination || !originEntries.length;
+  }
+
+  function openDuplicateDay() {
+    const origin = state.anchorDate || toISO(new Date());
+    $("#duplicate-origin").value = origin;
+    $("#duplicate-destination").value = toISO(addDays(parseISO(origin), 1));
+    updateDuplicatePreview();
+    openDialog($("#duplicate-dialog"));
+  }
+
+  async function confirmDuplicateDay(event) {
+    event.preventDefault();
+    if (!offline) {
+      showToast("Armazenamento indisponível", "Não é possível duplicar sem o banco local do navegador.", "error");
+      return;
+    }
+    const origin = $("#duplicate-origin").value;
+    const destination = $("#duplicate-destination").value;
+    if (!origin || !destination || origin === destination) {
+      showToast("Datas inválidas", "Escolha uma origem e um destino diferentes.", "warning");
+      return;
+    }
+    const sources = state.entries.filter((entry) => entry.date === origin);
+    if (!sources.length) {
+      showToast("Nada para duplicar", "O dia de origem não tem lançamentos.", "warning");
+      return;
+    }
+
+    const confirmed = await confirmAction({
+      title: "Duplicar dia?",
+      message: `${sources.length} ${sources.length === 1 ? "lançamento será criado" : "lançamentos serão criados"} em ${formatDateBR(destination)} como novos registros. As fotos não serão copiadas.`,
+      confirmText: "Duplicar agora",
+      danger: false
+    });
+    if (!confirmed) return;
+
+    const button = $("#duplicate-confirm");
+    button.disabled = true;
+    try {
+      for (const source of sources) {
+        await offline.queueCreate({
+          clientId: offline.uuid(),
+          date: destination,
+          projectId: source.projectId,
+          shift: source.shift,
+          notes: source.notes
+        });
+      }
+      closeDialog($("#duplicate-dialog"));
+      await refreshQueueAndRender();
+      state.anchorDate = destination;
+      renderSchedule();
+      showToast(
+        "Dia duplicado",
+        `${sources.length} ${sources.length === 1 ? "novo lançamento" : "novos lançamentos"} em ${formatDateBR(destination)}.`,
+        "success"
+      );
+      if (state.serverOnline !== false) await syncPending({ manual: false });
+    } catch (error) {
+      showToast("Não foi possível duplicar", error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+
   async function openEntryModal(entryId) {
     if (!state.projects.length) {
       showToast("Cadastre uma obra primeiro", "A escala precisa de uma obra para identificar o serviço.", "warning");
@@ -1071,13 +2150,16 @@
       return;
     }
 
+    stopDictation();
     $("#entry-form").reset();
     $("#entry-id").value = "";
     $("#delete-entry").hidden = true;
     $("#entry-dialog-title").textContent = "Nova entrada";
     state.entryPhotos = [];
     state.removedPhotoIds.clear();
+    state.removedLocalPhotoIds.clear();
     revokeEntryPhotoUrls();
+    renderEntryTemplates();
 
     if (entryId && entryId !== "new") {
       const entry = state.entries.find((item) => item.id === entryId);
@@ -1090,25 +2172,51 @@
       $("#entry-dialog-title").textContent = "Editar entrada";
       $("#delete-entry").hidden = false;
 
-      try {
-        const photos = await api.listPhotosForEntry(entry.id);
-        state.entryPhotos = photos.map((photo) => {
-          const previewUrl = photo.url;
-          state.pendingImageUrls.add(previewUrl);
-          return {
-            existingId: photo.id,
-            tempId: photo.id,
-            blob: null,
-            name: photo.name,
-            previewUrl,
-            existing: true,
-            serverUrl: photo.url
-          };
-        });
-        renderPhotoList();
-      } catch (error) {
-        showToast("Anexos indisponíveis", error.message, "error");
+      const photoItems = [];
+      const isLocal = entry.local || String(entry.id).startsWith("local-");
+      if (!isLocal) {
+        try {
+          const photos = await api.listPhotosForEntry(entry.id);
+          photos.forEach((photo) => {
+            state.pendingImageUrls.add(photo.url);
+            photoItems.push({
+              existingId: photo.id,
+              tempId: photo.id,
+              blob: null,
+              name: photo.name,
+              previewUrl: photo.url,
+              existing: true,
+              serverUrl: photo.url
+            });
+          });
+        } catch (error) {
+          showToast("Anexos indisponíveis", error.message, "error");
+        }
       }
+
+      if (offline && entry.clientId) {
+        try {
+          const queued = await offline.listPhotosForEntry(entry.clientId);
+          queued.forEach((record) => {
+            const previewUrl = URL.createObjectURL(record.blob);
+            state.pendingImageUrls.add(previewUrl);
+            photoItems.push({
+              localPhotoId: record.photo_id,
+              tempId: record.photo_id,
+              blob: null,
+              name: record.name,
+              previewUrl,
+              existing: true,
+              local: true
+            });
+          });
+        } catch (error) {
+          console.warn("[AGX] Fotos locais indisponíveis:", error);
+        }
+      }
+
+      state.entryPhotos = photoItems;
+      renderPhotoList();
     } else {
       const selectedDate = $("#schedule-container [data-new-date]");
       $("#entry-date").value = selectedDate ? selectedDate.dataset.newDate : state.anchorDate;
@@ -1117,6 +2225,7 @@
     }
 
     openDialog($("#entry-dialog"));
+    renderNotesSuggestions();
     setTimeout(() => $("#entry-date").focus(), 50);
   }
 
@@ -1128,31 +2237,93 @@
     submitButton.disabled = true;
 
     try {
+      if (!offline) {
+        throw new Error("O armazenamento offline não está disponível neste navegador.");
+      }
+
       const id = $("#entry-id").value;
-      const entry = await api.saveEntry({
-        id: id || undefined,
+      const data = {
         date: $("#entry-date").value,
         projectId: $("#entry-project").value,
         shift: $("#entry-shift").value,
         notes: $("#entry-notes").value
-      });
+      };
+      const newPhotos = state.entryPhotos.filter((photo) => !photo.existing && photo.blob);
+      const oversize = newPhotos.find((photo) => photo.blob.size > offline.MAX_PHOTO_BYTES);
+      if (oversize) {
+        const mb = (offline.MAX_PHOTO_BYTES / (1024 * 1024)).toFixed(0);
+        throw new Error(`A foto “${oversize.name}” tem mais de ${mb} MB. Escolha uma imagem menor.`);
+      }
 
-      for (const photo of state.entryPhotos) {
-        if (!photo.existing && photo.blob) {
-          const file = new File([photo.blob], photo.name, { type: photo.blob.type || "image/jpeg" });
-          await api.savePhoto(entry.id, file);
+      let entry = null;
+      let clientId = "";
+      let createdLocally = false;
+
+      if (id) {
+        entry = state.entries.find((item) => item.id === id);
+        if (!entry) throw new Error("Lançamento não encontrado.");
+        clientId = entry.clientId || offline.uuid();
+        await offline.queueUpdate({ ...entry, clientId }, data);
+      } else {
+        clientId = offline.uuid();
+        await offline.queueCreate({ clientId, ...data });
+        createdLocally = true;
+      }
+
+      try {
+        for (const photo of newPhotos) {
+          await offline.queuePhoto(clientId, photo);
+        }
+      } catch (photoError) {
+        if (createdLocally) {
+          await offline.removePhotosForEntry(clientId);
+          const ops = await offline.listOps();
+          const createOp = ops.find((op) => op.type === "create" && op.client_id === clientId);
+          if (createOp) await offline.deleteOp(createOp.op_id);
+        }
+        throw photoError;
+      }
+
+      for (const localPhotoId of state.removedLocalPhotoIds) {
+        await offline.removePhotoOp(localPhotoId);
+      }
+
+      if (state.removedPhotoIds.size) {
+        const serverEntry = entry && !entry.local && !String(entry.id).startsWith("local-") ? entry : null;
+        if (!serverEntry || state.serverOnline === false) {
+          showToast(
+            "Fotos mantidas",
+            "Sem conexão, a remoção de fotos do servidor não pôde ser aplicada. Elas continuam anexadas.",
+            "warning"
+          );
+        } else {
+          let failed = 0;
+          for (const photoId of state.removedPhotoIds) {
+            try {
+              await api.deletePhotoByIds(serverEntry.id, photoId);
+            } catch (_) {
+              failed += 1;
+            }
+          }
+          if (failed) {
+            showToast("Remoção parcial", `${failed} foto(s) não puderam ser removidas e continuam anexadas.`, "warning");
+          }
         }
       }
 
-      for (const photoId of state.removedPhotoIds) {
-        try {
-          await api.deletePhotoByIds(entry.id, photoId);
-        } catch (_) {}
-      }
-
       closeDialog($("#entry-dialog"));
-      await loadData();
-      showToast(id ? "Entrada atualizada" : "Entrada registrada", "A escala foi salva no servidor.");
+      await refreshQueueAndRender();
+      showToast(
+        id ? "Entrada atualizada" : "Entrada registrada",
+        state.serverOnline === false
+          ? "Guardada neste aparelho. Será enviada quando a conexão voltar."
+          : "Salva na fila do aparelho e sendo enviada ao servidor.",
+        "success"
+      );
+
+      if (state.serverOnline !== false) {
+        await syncPending({ manual: false });
+      }
     } catch (error) {
       console.error(error);
       showToast("Não foi possível salvar", error.message, "error");
@@ -1170,10 +2341,27 @@
     if (!confirmed) return;
 
     try {
-      await api.deleteEntry(entryId);
+      if (!offline) throw new Error("O armazenamento offline não está disponível neste navegador.");
+      const entry = state.entries.find((item) => item.id === entryId);
+      if (!entry) throw new Error("Lançamento não encontrado.");
+      const clientId = entry.clientId || entry.id;
+
+      const result = await offline.queueDelete({ ...entry, clientId });
       closeDialog($("#entry-dialog"));
-      await loadData();
-      showToast("Entrada excluída", "O agendamento e seus anexos foram removidos do servidor.", "warning");
+      await refreshQueueAndRender();
+
+      if (result && result.localOnly) {
+        showToast("Entrada removida", "Ela ainda não havia sido enviada; foi apagada só deste aparelho.", "warning");
+      } else {
+        showToast(
+          "Exclusão registrada",
+          state.serverOnline === false
+            ? "A exclusão será enviada quando a conexão voltar. O lançamento não volta ao reabrir."
+            : "A exclusão está sendo enviada ao servidor.",
+          "warning"
+        );
+        if (state.serverOnline !== false) await syncPending({ manual: false });
+      }
     } catch (error) {
       showToast("Não foi possível excluir", error.message, "error");
     }
