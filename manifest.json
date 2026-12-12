@@ -1,0 +1,27 @@
+{
+  "name": "AGX - Escala de Obras",
+  "short_name": "AGX",
+  "description": "Controle de escala de obras para eletricistas",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090b14",
+  "theme_color": "#0b0d17",
+  "url": "http://100.86.109.110:8088",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "icons/icon-192.svg",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml"
+    }
+  ],
+  "categories": ["productivity", "utilities"],
+  "lang": "pt-BR"
+}

@@ -1,0 +1,39 @@
+services:
+  agx:
+    build: .
+    container_name: agx
+    ports:
+      - "8088:3000"
+    environment:
+      - PORT=3000
+      - DATA_DIR=/data
+      # Backups ficam FORA do volume de dados principal.
+      - BACKUP_DIR=/backups
+      # Horário local do backup automático diário (HH:MM).
+      - TZ=America/Sao_Paulo
+      - BACKUP_TIME=03:30
+      - BACKUP_RETENTION_DAILY=7
+      - BACKUP_RETENTION_WEEKLY=4
+      - BACKUP_RETENTION_MONTHLY=6
+    volumes:
+      - agx_data:/data
+      # Para guardar os backups em outro disco/pasta do host, troque por:
+      #   - /srv/agx-backups:/backups
+      - agx_backups:/backups
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  agx_data:
+    driver: local
+  agx_backups:
+    driver: local

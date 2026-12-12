@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <rect width="192" height="192" rx="32" fill="#090b14"/>
+  <rect x="24" y="24" width="32" height="32" rx="8" fill="#4f8cff"/>
+  <text x="96" y="122" font-family="Manrope, sans-serif" font-size="40" font-weight="800" fill="#fff" text-anchor="middle">A</text>
+  <text x="96" y="168" font-family="Manrope, sans-serif" font-size="16" font-weight="700" fill="#4f8cff" text-anchor="middle">GX</text>
+</svg>

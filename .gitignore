@@ -1,0 +1,69 @@
+# Dependencias
+node_modules/
+
+# Variaveis de ambiente (nunca versionar valores reais)
+.env
+.env.*
+!.env.example
+
+# Banco SQLite e arquivos auxiliares
+*.db
+*.sqlite
+*.sqlite3
+*-wal
+*-shm
+*-journal
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Dados do sistema, fotos enviadas e backups
+/data/
+data/
+/uploads/
+uploads/
+/backups/
+backups/
+/backup/
+backup/
+fotos/
+photos/
+
+# Arquivos gerados (exportacoes, backups e temporarios)
+*.pdf
+*.xlsx
+*.xls
+*.csv
+*.zip
+*.7z
+*.rar
+*.tmp
+*.temp
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Chaves e certificados
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+.ssh/
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Caches e artefatos locais
+.cache/
+coverage/
+dist/
+build/
